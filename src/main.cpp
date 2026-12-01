@@ -15,6 +15,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setOrganizationName("EdgeWidget");
     QApplication::setApplicationName("EdgeWidget");
+    QApplication::setApplicationVersion(EDGEWIDGET_VERSION);
     QApplication::setQuitOnLastWindowClosed(false);
     QApplication::setWindowIcon(TrayIcon::vinylIcon());
 

@@ -2,6 +2,7 @@
 
 #include "app/AppSettings.h"
 #include "device/BleLink.h"
+#include "device/FirmwareUpdater.h"
 #include "playback/MediaController.h"
 #include "playback/VolumeController.h"
 
@@ -24,6 +25,8 @@ constexpr qint64 kTransferSettleMs = 6000;
 std::optional<LibraryItem::Kind> playlistKind(const QString &contextUri)
 {
     const QStringList parts = contextUri.split(QLatin1Char(':'));
+    if (parts.contains(QLatin1String("collection"))) // spotify:user:<id>:collection, as the library has it
+        return LibraryItem::Liked;
     if (parts.contains(QLatin1String("album")))
         return LibraryItem::Album;
     if (parts.contains(QLatin1String("playlist")))
@@ -39,6 +42,7 @@ DeviceController::DeviceController(MediaController *media, SpotifyClient *spotif
     , m_media(media)
     , m_spotify(spotify)
     , m_link(new BleLink(this))
+    , m_firmware(new FirmwareUpdater(m_link, this))
     , m_volume(new VolumeController(spotify, this))
 {
     connect(m_volume, &VolumeController::spotifyVolumeChanged, this, &DeviceController::spotifyVolumeChanged);
@@ -47,13 +51,17 @@ DeviceController::DeviceController(MediaController *media, SpotifyClient *spotif
     m_pendingTimeout.setSingleShot(true);
     m_pendingTimeout.setInterval(kCoverWaitMs);
     connect(&m_pendingTimeout, &QTimer::timeout, this, &DeviceController::applyPendingColor);
+    // While a firmware goes in the player only takes that; once it's over (cancelled or failed:
+    // it went on as it was, but without what was said meanwhile) it gets the whole state again.
+    connect(m_firmware, &FirmwareUpdater::sendingChanged, this, [this](bool sending) {
+        if (sending || !m_link->isConnected() || m_firmware->state() == FirmwareUpdater::State::Restarting)
+            return; // restarting: it asks for the state itself once it's back
+        forgetSent();
+        syncDevice();
+    });
     connect(m_link, &BleLink::connectedChanged, this, [this](bool connected) {
         m_sinceConnected.start();
-        m_sentTrack.clear();
-        m_sentPlaying.reset();
-        m_sentShuffle.reset();
-        m_sentRepeat.reset();
-        m_sentPlatterSpeed = -1;
+        forgetSent();
         if (connected)
             syncDevice();
         else {
@@ -68,6 +76,7 @@ DeviceController::DeviceController(MediaController *media, SpotifyClient *spotif
             }
             m_pendingPlaylistIndex = -1;
             m_lastJumpIndex = -1;
+            setBattery(-1);
         }
         emit connectedChanged(connected);
     });
@@ -81,7 +90,6 @@ DeviceController::DeviceController(MediaController *media, SpotifyClient *spotif
 
     m_lastFaderMode = AppSettings::instance().faderMode();
     connect(&AppSettings::instance(), &AppSettings::changed, this, [this] {
-        sendPlatterSpeed();
         const AppSettings::FaderMode mode = AppSettings::instance().faderMode();
         if (mode == m_lastFaderMode)
             return;
@@ -100,30 +108,31 @@ bool DeviceController::isConnected() const
     return m_link->isConnected();
 }
 
+void DeviceController::setBattery(int percent)
+{
+    if (percent == m_battery)
+        return;
+    m_battery = percent;
+    emit batteryChanged(percent);
+}
+
+void DeviceController::forgetSent()
+{
+    m_sentTrack.clear();
+    m_sentPlaying.reset();
+    m_sentShuffle.reset();
+    m_sentRepeat.reset();
+}
+
 bool DeviceController::writeRecord(const QString &uri)
 {
-    if (!m_hasRecord)
+    if (!m_hasRecord || m_firmware->state() == FirmwareUpdater::State::Sending)
         return false;
     MediaSpin::Message message;
     message.command = Command::Bind;
     message.record = MediaSpin::Record{ SpotifyClient::contextUri(uri), 0 };
     m_link->send(message);
     return true;
-}
-
-void DeviceController::testPlatter(int seconds)
-{
-    if (m_link->isConnected())
-        send(Command::PlatterTest, QString::number(seconds));
-}
-
-void DeviceController::sendPlatterSpeed()
-{
-    const int speed = AppSettings::instance().platterSpeed();
-    if (speed == m_sentPlatterSpeed || !m_link->isConnected())
-        return;
-    m_sentPlatterSpeed = speed;
-    send(Command::PlatterSpeed, QString::number(speed));
 }
 
 void DeviceController::setRecord(bool present, const QColor &color)
@@ -144,7 +153,8 @@ void DeviceController::applyPendingColor()
 
 void DeviceController::send(Command command, const QString &data)
 {
-    m_link->send({ command, data, std::nullopt });
+    if (m_firmware->state() != FirmwareUpdater::State::Sending)
+        m_link->send({ command, data, std::nullopt });
 }
 
 void DeviceController::sendModes(const MediaState &state)
@@ -172,6 +182,14 @@ void DeviceController::sendPlaying(bool playing)
 // moves playback here first, and whatever arrives meanwhile waits, in order.
 void DeviceController::onMessage(const MediaSpin::Message &message)
 {
+    if (message.command == Command::Battery) {   // "<відсотки> <вольти>", раз на хвилину й при зміні
+        bool ok = false;
+        const int percent = message.data.section(QLatin1Char(' '), 0, 0).toInt(&ok);
+        setBattery(ok ? std::clamp(percent, -1, 100) : -1);
+        return;
+    }
+    if (message.command >= Command::FwVersion)
+        return; // FirmwareUpdater's (FW_*) або діагностика (DBG_*) — це не дії програвача
     const bool acts = message.command != Command::Error && message.command != Command::RequestSync;
     if (!m_transferring && !(acts && playsElsewhere())) {
         handle(message);
@@ -242,8 +260,8 @@ void DeviceController::handle(const MediaSpin::Message &message)
         break;
     }
     case Command::Resume: m_sentPlaying = true; m_media->setPlaying(true); break;
-    case Command::GoBack: m_media->previous(); break;
-    case Command::GoForth: m_media->next(); break;
+    case Command::GoBack: m_media->previous(); emit skipPressed(); break;
+    case Command::GoForth: m_media->next(); emit skipPressed(); break;
     case Command::LoopAlbum:
     case Command::LoopSong: {
         const int mode = message.command == Command::LoopAlbum ? 2 : 1;
@@ -338,8 +356,6 @@ void DeviceController::syncDevice()
 {
     const bool playlistMode = AppSettings::instance().faderMode() == AppSettings::FaderMode::Playlist;
     send(Command::SetMode, playlistMode ? QStringLiteral("1") : QStringLiteral("0"));
-    m_sentPlatterSpeed = -1; // the device may have restarted: it keeps the speed in RAM only
-    sendPlatterSpeed();
 
     const MediaState &state = m_media->state();
     if (!state.available)
@@ -371,19 +387,25 @@ void DeviceController::sendPlaylistFaderState()
         const std::optional<LibraryItem::Kind> kind = playlistKind(uri);
         if (!kind) {
             qDebug().noquote() << "[fader] Playlist mode: no orderable track list for context" << uri
-                               << "(Liked Songs, a local file, or nothing playing)";
+                               << "(a local file, or nothing playing)";
             return;
         }
         LibraryItem item;
         item.uri = uri;
         item.kind = *kind;
         const int id = ++m_playlistRequestId;
-        m_spotify->fetchTracks(item, [this, id, uri](const QList<Track> &tracks, bool ok) {
-            if (id != m_playlistRequestId || uri != m_playlistContextUri)
+        auto take = [this, id, uri](const QList<Track> &tracks) {
+            if (id != m_playlistRequestId || uri != m_playlistContextUri || !m_playlistTracks.isEmpty())
                 return;
-            m_playlistTracks = ok ? tracks : QList<Track>();
-            sendPlaylistFaderState();
-        });
+            m_playlistTracks = tracks;
+            if (!m_playlistTracks.isEmpty())
+                sendPlaylistFaderState();
+        };
+        // The whole list, so the fader's right end is the playlist's last track. Not its first
+        // pages early: the fader would span them, then jump once the rest came. A list seen before
+        // comes from the disk cache at once; a new long one takes its pages' time the first time.
+        m_spotify->fetchTracks(
+            item, [take](const QList<Track> &tracks, bool ok) { take(ok ? tracks : QList<Track>()); });
         return;
     }
     if (m_playlistTracks.isEmpty())

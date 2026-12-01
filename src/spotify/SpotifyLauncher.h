@@ -19,6 +19,7 @@ public:
 signals:
     void launchingChanged(bool launching);
     void failed(const QString &message);
+    void notInstalled(); // launch() found no Spotify app on this computer
 
 private:
     SpotifyLauncher();

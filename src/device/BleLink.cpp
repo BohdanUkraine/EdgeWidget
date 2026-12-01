@@ -11,6 +11,7 @@
 #include <QLowEnergyDescriptor>
 #include <QLowEnergyService>
 
+#include <algorithm>
 #include <utility>
 
 namespace {
@@ -155,7 +156,11 @@ void BleLink::connectTo(const QBluetoothDeviceInfo &info)
                         }
                         return;
                     }
-                    qDebug().noquote() << "[device] <-" << MediaSpin::describe(*message);
+                    // FW_STATUS "<n>" comes every 4 KB of a firmware update
+                    const bool progress = message->command == MediaSpin::Command::FwStatus
+                                          && !message->data.isEmpty() && message->data.front().isDigit();
+                    if (!progress)
+                        qDebug().noquote() << "[device] <-" << MediaSpin::describe(*message);
                     emit messageReceived(*message);
                 });
         connect(m_service, &QLowEnergyService::descriptorWritten, this, [this](const QLowEnergyDescriptor &d, const QByteArray &) {
@@ -204,6 +209,25 @@ void BleLink::send(const MediaSpin::Message &message)
         m_nextSeq = 1;
     m_queue.append(numbered);
     sendHead();
+}
+
+void BleLink::sendChunk(quint32 offset, const QByteArray &bytes)
+{
+    if (!m_ready || !m_service)
+        return;
+    MediaSpin::Message message;
+    message.command = MediaSpin::Command::FwChunk;
+    message.offset = offset;
+    message.chunk = bytes;
+    m_service->writeCharacteristic(m_rx, MediaSpin::encode(message), QLowEnergyService::WriteWithoutResponse);
+}
+
+// ATT MTU less the write's own 3 bytes and the message around the chunk: command (2), offset
+// (5 at most) and the chunk's tag and length (3).
+int BleLink::chunkCapacity() const
+{
+    const int mtu = m_controller ? m_controller->mtu() : 0;
+    return std::max(mtu, 23) - 3 - 10;
 }
 
 void BleLink::sendHead()

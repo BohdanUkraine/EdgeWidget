@@ -24,9 +24,13 @@ constexpr int kBottomMargin = 4;
 constexpr int kSideMargin = 22;
 constexpr int kAnimMs = 220;
 constexpr int kIndexAnimMs = 110;
+constexpr int kTrackHoldMs = 2500;
 
+constexpr int kMinPad = 2; // between the row and the box's border
 int boxHeight() { return AppSettings::instance().scrubPopupHeight(); }
-int boxPad() { return std::max(2, (boxHeight() - kRowH) / 2); }
+// The row fits inside the box: a box lower than a track row (36 px of the slider's 36..72) gets
+// a row as low as itself, not a full one cut off at the bottom.
+int rowHeight() { return std::min(kRowH, boxHeight() - 2 * kMinPad); }
 }
 
 PlaylistScrubPopup::PlaylistScrubPopup(CoverCache *covers, QWidget *owner)
@@ -55,6 +59,9 @@ PlaylistScrubPopup::PlaylistScrubPopup(CoverCache *covers, QWidget *owner)
         update();
     });
 
+    m_holdTimer.setSingleShot(true);
+    connect(&m_holdTimer, &QTimer::timeout, this, &PlaylistScrubPopup::hidePreview);
+
     if (m_covers)
         connect(m_covers, &CoverCache::coverReady, this, qOverload<>(&QWidget::update));
     connect(&AppSettings::instance(), &AppSettings::changed, this, [this] {
@@ -69,6 +76,13 @@ void PlaylistScrubPopup::showPreview(const QList<Track> &tracks, int index)
         return;
     m_tracks = tracks;
     const qreal target = index;
+    m_holdTimer.stop();
+    if (m_single) { // the next/back box is up: the scrub takes the popup over, from where it is now
+        m_single = false;
+        m_indexAnim.stop();
+        m_centerIndex = target;
+        applyGeometry();
+    }
 
     if (!m_open) {
         m_open = true;
@@ -93,8 +107,39 @@ void PlaylistScrubPopup::showPreview(const QList<Track> &tracks, int index)
     m_indexAnim.start();
 }
 
+void PlaylistScrubPopup::showTrack(const Track &track, const QImage &cover)
+{
+    if (m_open && !m_single)
+        return; // a scrub is on: its own boxes say where the playlist is
+    m_track = track;
+    m_trackCover = cover;
+    m_holdTimer.start(kTrackHoldMs);
+    if (!m_single) {
+        m_single = true;
+        applyGeometry();
+    }
+    if (!m_open) {
+        m_open = true;
+        applyGeometry();
+        show();
+        raise();
+        m_fadeAnim.stop();
+        m_fadeAnim.setStartValue(m_t);
+        m_fadeAnim.setEndValue(1.0);
+        m_fadeAnim.start();
+    }
+    update();
+}
+
+void PlaylistScrubPopup::setTrackCover(const QImage &cover)
+{
+    m_trackCover = cover;
+    update();
+}
+
 void PlaylistScrubPopup::hidePreview()
 {
+    m_holdTimer.stop();
     if (!m_open)
         return;
     m_open = false;
@@ -118,8 +163,9 @@ void PlaylistScrubPopup::applyGeometry()
     if (!m_haveAnchor)
         return;
     const qreal s = uiScale();
+    const int rows = m_single ? 1 : 3;
     const QSize size(int(std::lround((kPopupW + 2 * kOuterPad) * s)),
-                      int(std::lround((3 * boxHeight() + 2 * kOuterPad) * s)));
+                      int(std::lround((rows * boxHeight() + 2 * kOuterPad) * s)));
     const int x = m_rightSide ? m_panelRect.right() + 1 - size.width() - kSideMargin
                               : m_panelRect.left() + kSideMargin;
 
@@ -145,23 +191,56 @@ void PlaylistScrubPopup::applyGeometry()
     setGeometry(rect);
 }
 
+void PlaylistScrubPopup::paintBox(QPainter &p, const QRectF &box, const Track &track, const QImage &cover,
+                                  bool current, qreal opacity)
+{
+    const Theme theme = Theme::current();
+    const int rowH = rowHeight();
+    QPainterPath boxPath;
+    boxPath.addRoundedRect(box, kRadius, kRadius);
+    p.save();
+    p.setOpacity(opacity);
+    p.setPen(Qt::NoPen);
+    p.setBrush(theme.bg);
+    p.drawPath(boxPath);
+    p.setPen(QPen(current ? theme.accent : theme.line, kBorder));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(boxPath);
+
+    p.setClipPath(boxPath);
+    const int pad = std::max(kMinPad, (int(box.height()) - rowH) / 2);
+    const QRect row(int(box.left()) + pad, int(std::lround(box.top() + (box.height() - rowH) / 2.0)),
+                    int(box.width()) - 2 * pad, rowH);
+    LibraryStyle::paintTrack(p, font(), row, cover, track, false, false, false);
+    p.restore();
+}
+
 void PlaylistScrubPopup::paintEvent(QPaintEvent *)
 {
-    if (m_t <= 0.001 || m_tracks.isEmpty())
+    if (m_t <= 0.001)
         return;
 
     QPainter p(this);
     prepare(p);
-    const Theme theme = Theme::current();
     const qreal W = lw();
     const qreal H = lh();
     const qreal centerY = H / 2.0;
+
+    if (m_single) {
+        const int boxH = boxHeight();
+        const QRectF box(kOuterPad, centerY - boxH / 2.0, W - 2 * kOuterPad, boxH);
+        const QImage cover = !m_trackCover.isNull() ? m_trackCover
+                             : m_covers ? m_covers->get(m_track.imageUrl) : QImage();
+        paintBox(p, box, m_track, cover, true, m_t);
+        return;
+    }
+    if (m_tracks.isEmpty())
+        return;
 
     const int base = int(std::floor(m_centerIndex));
     const qreal frac = m_centerIndex - base;
     const int nearest = int(std::lround(m_centerIndex));
     const int boxH = boxHeight();
-    const int pad = boxPad();
 
     for (int d = -1; d <= 1; ++d) {
         const int idx = base + d;
@@ -178,22 +257,7 @@ void PlaylistScrubPopup::paintEvent(QPaintEvent *)
         if (opacity <= 0.01)
             continue;
 
-        QPainterPath boxPath;
-        boxPath.addRoundedRect(box, kRadius, kRadius);
-        p.save();
-        p.setOpacity(opacity);
-        p.setPen(Qt::NoPen);
-        p.setBrush(theme.bg);
-        p.drawPath(boxPath);
-        p.setPen(QPen(current ? theme.accent : theme.line, kBorder));
-        p.setBrush(Qt::NoBrush);
-        p.drawPath(boxPath);
-
-        p.setClipPath(boxPath);
-        const QRect row(int(box.left()) + pad, int(box.top()) + pad, int(box.width()) - 2 * pad, kRowH);
         const Track &track = m_tracks.at(idx);
-        const QImage cover = m_covers ? m_covers->get(track.imageUrl) : QImage();
-        LibraryStyle::paintTrack(p, font(), row, cover, track, false, false, false);
-        p.restore();
+        paintBox(p, box, track, m_covers ? m_covers->get(track.imageUrl) : QImage(), current, opacity);
     }
 }

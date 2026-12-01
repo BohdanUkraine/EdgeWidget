@@ -17,6 +17,7 @@ public:
     PlayerView(MediaController *media, CoverCache *covers, QWidget *parent = nullptr);
 
     void setRecordColor(const QColor &color);
+    void setBattery(int percent); // заряд програвача; -1 ховає батарейку
 
     void setPreview(const QString &title, const QString &artist, const QString &imageUrl, qint64 durationMs);
     // Playlist (album, ...) the track plays from, right of the title; empty hides it.
@@ -49,6 +50,7 @@ private:
     qint64 positionAt(int x) const;
 
     void paintVinyl(QPainter &p);
+    void paintBattery(QPainter &p);
     void paintNowPlaying(QPainter &p);
     void paintButton(QPainter &p, Hit button);
     void paintProgress(QPainter &p);
@@ -58,6 +60,7 @@ private:
     MediaState m_state;
     QImage m_cover;
     QColor m_recordColor;
+    int m_battery = -1;
     QString m_contextName;
 
     bool m_previewPinned = false;

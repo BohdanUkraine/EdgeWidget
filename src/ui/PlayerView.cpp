@@ -24,6 +24,10 @@ constexpr int kNowPlayingY = 146;
 constexpr int kTimeW = 34;
 constexpr int kCoverPx = 128;
 constexpr qreal kDegPerSec = 200.0;
+// Батарейка програвача: праворуч угорі від платівки
+constexpr int kBatteryX = 120;
+constexpr int kBatteryY = 8;
+constexpr int kBatteryLow = 15;
 }
 
 PlayerView::PlayerView(MediaController *media, CoverCache *covers, QWidget *parent)
@@ -55,6 +59,14 @@ void PlayerView::onState(const MediaState &state)
     if (m_previewPinned && state.trackKey() != m_previewBaseTrackKey)
         m_previewPinned = false;
     updateSpin();
+    update();
+}
+
+void PlayerView::setBattery(int percent)
+{
+    if (percent == m_battery)
+        return;
+    m_battery = percent;
     update();
 }
 
@@ -243,6 +255,7 @@ void PlayerView::paintEvent(QPaintEvent *)
     QPainter p(this);
     prepare(p);
     paintVinyl(p);
+    paintBattery(p);
     paintNowPlaying(p);
     for (Hit b : { Shuffle, Prev, Play, Next, Repeat })
         paintButton(p, b);
@@ -310,6 +323,31 @@ void PlayerView::paintVinyl(QPainter &p)
     p.setPen(Qt::NoPen);
     p.setBrush(sheen);
     p.drawPath(ring);
+}
+
+// Заряд акумулятора програвача (BATTERY по BLE): без програвача чи без виміру нічого не малюється.
+void PlayerView::paintBattery(QPainter &p)
+{
+    if (m_battery < 0)
+        return;
+    const Theme th = Theme::current();
+    const QColor color = m_battery <= kBatteryLow ? QColor(0xE5, 0x48, 0x4D) : th.subText;
+    const QRectF body(kBatteryX, kBatteryY, 20, 10);
+    p.setPen(QPen(color, 1.2));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(body, 2, 2);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawRoundedRect(QRectF(body.right() + 1.5, body.top() + 2.5, 2.0, 5.0), 1, 1);
+    const QRectF inner = body.adjusted(2.2, 2.2, -2.2, -2.2);
+    if (m_battery > 0)
+        p.drawRoundedRect(QRectF(inner.left(), inner.top(), inner.width() * m_battery / 100.0, inner.height()), 1, 1);
+    QFont f = font();
+    f.setPixelSize(10);
+    p.setFont(f);
+    p.setPen(color);
+    p.drawText(QRectF(body.right() + 7, body.top() - 2, 36, 14), Qt::AlignVCenter | Qt::AlignLeft,
+               QString::number(m_battery) + QStringLiteral(" %"));
 }
 
 void PlayerView::paintNowPlaying(QPainter &p)

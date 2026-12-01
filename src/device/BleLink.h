@@ -23,6 +23,9 @@ public:
 
     bool isConnected() const { return m_ready; }
     void send(const MediaSpin::Message &message);
+    // A piece of a firmware image: written without response, past the queue (no seq, no ACK).
+    void sendChunk(quint32 offset, const QByteArray &bytes);
+    int chunkCapacity() const; // the most bytes one sendChunk() can carry
 
 signals:
     void connectedChanged(bool connected);

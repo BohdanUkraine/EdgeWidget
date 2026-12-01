@@ -94,6 +94,12 @@ QByteArray encode(const Message &m)
         writeTag(out, 4, Varint);
         writeVarint(out, m.seq);
     }
+    if (m.offset) {
+        writeTag(out, 5, Varint);
+        writeVarint(out, m.offset);
+    }
+    if (!m.chunk.isEmpty())
+        writeBytes(out, 6, m.chunk);
     return out;
 }
 
@@ -116,6 +122,10 @@ std::optional<Message> decode(const QByteArray &bytes)
             m.record = record;
         } else if (field == 4)
             m.seq = quint32(value);
+        else if (field == 5)
+            m.offset = quint32(value);
+        else if (field == 6)
+            m.chunk = data;
     });
     if (!ok)
         return std::nullopt;
@@ -127,7 +137,9 @@ QString describe(const Message &m)
     static const char *names[] = { "UNKNOWN", "PAUSE", "RESUME", "GO_BACK", "GO_FORTH", "LOOP_ALBUM", "LOOP_SONG",
                                    "REMIX", "BIND", "MOVE_TO", "SET_VOLUME", "SWITCH_TO", "UNBIND", "TRACK_LEN",
                                    "ERROR", "ACK", "SET_MODE", "FADER_TOUCH", "REQUEST_SYNC",
-                                   "PLATTER_SPEED", "PLATTER_TEST" };
+                                   "PLATTER_SPEED", "PLATTER_TEST", "FW_VERSION", "FW_BEGIN", "FW_CHUNK",
+                                   "FW_END", "FW_STATUS", "BATTERY", "DBG_STREAM", "DBG_CMD", "DBG_LOG",
+                                   "DBG_STATE", "RESTART" };
     const quint32 cmd = quint32(m.command);
     QString text = cmd < std::size(names) ? names[cmd] : QStringLiteral("CMD(%1)").arg(cmd);
     if (!m.data.isEmpty())

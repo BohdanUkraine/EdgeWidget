@@ -15,6 +15,13 @@ QString desktopExe()
     const QString path = QDir(qEnvironmentVariable("APPDATA")).filePath("Spotify/Spotify.exe");
     return QFileInfo::exists(path) ? path : QString();
 }
+
+// Windows removes a Store app's data folder with the app.
+bool storeAppInstalled()
+{
+    return QFileInfo::exists(
+        QDir(qEnvironmentVariable("LOCALAPPDATA")).filePath("Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0"));
+}
 }
 
 namespace SpotifyApp {
@@ -30,6 +37,11 @@ bool isRunning()
         found = _wcsicmp(entry.szExeFile, L"Spotify.exe") == 0;
     CloseHandle(snapshot);
     return found;
+}
+
+bool isInstalled()
+{
+    return !desktopExe().isEmpty() || storeAppInstalled();
 }
 
 bool launchQuietly()

@@ -61,6 +61,7 @@ qt_add_executable(EdgeWidget WIN32 MACOSX_BUNDLE
     src/device/MediaSpinProtocol.cpp src/device/MediaSpinProtocol.h
     src/device/BleLink.cpp src/device/BleLink.h
     src/device/DeviceController.cpp src/device/DeviceController.h
+    src/device/FirmwareUpdater.cpp src/device/FirmwareUpdater.h
     src/spotify/SpotifyAuth.cpp src/spotify/SpotifyAuth.h
     src/spotify/SpotifyClient.cpp src/spotify/SpotifyClient.h
     src/spotify/SpotifyLauncher.cpp src/spotify/SpotifyLauncher.h
@@ -74,6 +75,8 @@ qt_add_executable(EdgeWidget WIN32 MACOSX_BUNDLE
     src/platform/SpotifyApp.h
     src/platform/WindowLayer.cpp src/platform/WindowLayer.h
 )
+
+target_compile_definitions(EdgeWidget PRIVATE EDGEWIDGET_VERSION="${PROJECT_VERSION}")
 
 if(WIN32)
     target_sources(EdgeWidget PRIVATE

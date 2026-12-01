@@ -21,6 +21,8 @@ public:
     void closeDetail(bool fadeHeader = false);
     // Goes to the item's folder, scrolls to it, then opens it; false when it is not in the library.
     bool reveal(const QString &uri);
+    // A detail popup for an item outside the library (a Spotify mix or radio the music plays from).
+    void openExternal(const LibraryItem &item);
 
     QString folderTitle() const; // empty at the top level
     void goBack();
@@ -87,6 +89,7 @@ private:
 
     bool m_detail = false; // shown, or still fading out
     bool m_detailOpen = false;
+    bool m_detailExternal = false; // openExternal: the uri has no row in the library
     qreal m_detailT = 0.0;
     QVariantAnimation m_detailAnim;
     QString m_detailUri;

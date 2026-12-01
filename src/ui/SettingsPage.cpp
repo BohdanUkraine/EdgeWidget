@@ -4,6 +4,7 @@
 #include "platform/Autostart.h"
 #include "app/Localization.h"
 #include "device/DeviceController.h"
+#include "device/FirmwareUpdater.h"
 #include "spotify/SpotifyClient.h"
 #include "ui/SpotifySetup.h"
 
@@ -32,7 +33,6 @@
 
 namespace {
 constexpr int kBorder = 2;
-constexpr int kPlatterTestSec = 5;
 
 const QList<QColor> kSwatches = {
     QColor("#1ED760"), QColor("#3D9BFF"), QColor("#A970FF"), QColor("#F48FB1"),
@@ -90,6 +90,7 @@ SettingsPage::SettingsPage(SpotifyClient *spotify, DeviceController *device, QWi
 {
     connect(m_device, &DeviceController::connectedChanged, this, &SettingsPage::syncPlayer);
     connect(m_device, &DeviceController::recordColorChanged, this, &SettingsPage::syncPlayer);
+    connect(m_device->firmware(), &FirmwareUpdater::changed, this, &SettingsPage::syncVersions);
     connect(&AppSettings::instance(), &AppSettings::changed, this, &SettingsPage::syncFromSettings);
     connect(m_spotify, &SpotifyClient::connectedChanged, this, &SettingsPage::syncAccount);
     connect(m_spotify, &SpotifyClient::libraryChanged, this, &SettingsPage::syncAccount);
@@ -146,6 +147,7 @@ void SettingsPage::buildUi()
     syncFromSettings();
     syncAccount();
     syncPlayer();
+    syncVersions();
 }
 
 void SettingsPage::addSizeSection(QGridLayout *grid, int &row)
@@ -158,6 +160,8 @@ void SettingsPage::addSizeSection(QGridLayout *grid, int &row)
     m_cardHeight = addSlider(grid, row, tr("Список треків"), 100, 480, 10, " px", [&s](int v) { s.setCardHeight(v); });
     m_scrubPopupHeight = addSlider(grid, row, tr("Прев'ю плейлиста"), 36, 72, 2, " px",
                                    [&s](int v) { s.setScrubPopupHeight(v); });
+    connect(m_scrubPopupHeight, &QSlider::sliderPressed, this, [this] { emit scrubPreviewHeld(true); });
+    connect(m_scrubPopupHeight, &QSlider::sliderReleased, this, [this] { emit scrubPreviewHeld(false); });
 
     m_handleVisible = new QCheckBox(tr("Показувати кнопку на екрані"));
     m_handleVisible->setCursor(Qt::PointingHandCursor);
@@ -306,20 +310,16 @@ void SettingsPage::addPlayerSection(QGridLayout *grid, int &row)
                                                        : AppSettings::VolumeTarget::System);
     });
     addHint(grid, row, tr("Крутилка програвача: гучність усього комп'ютера або лише Spotify."));
-
-    m_platterSpeed = addSlider(grid, row, tr("Підставка"), 0, 100, 5, "%",
-                               [](int v) { AppSettings::instance().setPlatterSpeed(v); });
-    m_platterTest = button(tr("Тестово покрутити"));
-    connect(m_platterTest, &QPushButton::clicked, this, [this] { m_device->testPlatter(kPlatterTestSec); });
-    grid->addWidget(m_platterTest, row++, 1, 1, 2, Qt::AlignLeft);
-    addHint(grid, row, tr("Швидкість, з якою крутиться платівка, поки грає музика. Тест — %1 с без музики; "
-                          "швидкість можна міняти просто під час тесту.")
-                           .arg(kPlatterTestSec));
 }
 
 void SettingsPage::addAboutSection(QGridLayout *grid, int &row)
 {
     grid->addWidget(label(tr("Про програму"), "section"), row++, 0, 1, 3);
+    grid->addWidget(label(tr("Віджет")), row, 0);
+    grid->addWidget(label(QCoreApplication::applicationVersion()), row++, 1, 1, 2);
+    grid->addWidget(label(tr("Програвач")), row, 0);
+    m_playerVersion = label({});
+    grid->addWidget(m_playerVersion, row++, 1, 1, 2);
     auto *aboutQt = button(tr("Про Qt…"));
     connect(aboutQt, &QPushButton::clicked, this, [this] { QMessageBox::aboutQt(window()); });
     grid->addWidget(aboutQt, row++, 0, 1, 2, Qt::AlignLeft);
@@ -408,7 +408,6 @@ void SettingsPage::syncFromSettings()
     m_layer->setCurrentIndex(int(s.layer()));
     (s.faderMode() == AppSettings::FaderMode::Playlist ? m_faderPlaylist : m_faderTimeline)->setChecked(true);
     (s.volumeTarget() == AppSettings::VolumeTarget::Spotify ? m_volumeSpotify : m_volumeSystem)->setChecked(true);
-    m_platterSpeed->setValue(s.platterSpeed());
     m_syncing = false;
     applyStyle();
 }
@@ -427,9 +426,19 @@ void SettingsPage::syncAccount()
     m_logout->setVisible(connected);
 }
 
+// The player says its firmware version once connected; an older firmware doesn't.
+void SettingsPage::syncVersions()
+{
+    const QString version = m_device->firmware()->deviceVersion();
+    if (!m_device->isConnected())
+        m_playerVersion->setText(tr("не підключено"));
+    else
+        m_playerVersion->setText(version.isEmpty() ? tr("невідома") : version);
+}
+
 void SettingsPage::syncPlayer()
 {
-    m_platterTest->setEnabled(m_device->isConnected());
+    syncVersions();
     if (!m_device->isConnected())
         m_playerStatus->setText(tr("Не підключено. Шукаю програвач…"));
     else if (m_device->hasRecord())

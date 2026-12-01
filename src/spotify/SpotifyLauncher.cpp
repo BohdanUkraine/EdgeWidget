@@ -33,6 +33,10 @@ bool SpotifyLauncher::launch()
     if (m_launching)
         return true;
 
+    if (!isRunning() && !SpotifyApp::isInstalled()) {
+        emit notInstalled();
+        return false;
+    }
     if (!isRunning() && !SpotifyApp::launchQuietly()) {
         emit failed(tr("Не вдалося запустити Spotify"));
         return false;

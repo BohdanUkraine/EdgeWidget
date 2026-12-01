@@ -12,6 +12,11 @@ bool isRunning()
     return [NSRunningApplication runningApplicationsWithBundleIdentifier:kBundleId].count > 0;
 }
 
+bool isInstalled()
+{
+    return [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:kBundleId] != nil;
+}
+
 bool launchQuietly()
 {
     NSURL *url = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:kBundleId];

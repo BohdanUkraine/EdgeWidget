@@ -5,6 +5,22 @@
 #include <QProcess>
 #include <QStandardPaths>
 
+namespace {
+QString executable()
+{
+    const QString exe = QStandardPaths::findExecutable(QStringLiteral("spotify"));
+    if (!exe.isEmpty())
+        return exe;
+    for (const QString &other : { QDir::homePath() + QStringLiteral("/.local/share/flatpak/exports/bin/com.spotify.Client"),
+                                  QStringLiteral("/var/lib/flatpak/exports/bin/com.spotify.Client"),
+                                  QStringLiteral("/snap/bin/spotify") }) {
+        if (QFile::exists(other))
+            return other;
+    }
+    return {};
+}
+}
+
 namespace SpotifyApp {
 bool isRunning()
 {
@@ -17,18 +33,15 @@ bool isRunning()
     return false;
 }
 
+bool isInstalled()
+{
+    return !executable().isEmpty();
+}
+
 bool launchQuietly()
 {
-    const QStringList args = { QStringLiteral("--minimized") };
-    const QString exe = QStandardPaths::findExecutable(QStringLiteral("spotify"));
-    if (!exe.isEmpty())
-        return QProcess::startDetached(exe, args);
-    for (const QString &flatpak : { QDir::homePath() + QStringLiteral("/.local/share/flatpak/exports/bin/com.spotify.Client"),
-                                    QStringLiteral("/var/lib/flatpak/exports/bin/com.spotify.Client") }) {
-        if (QFile::exists(flatpak))
-            return QProcess::startDetached(flatpak, args);
-    }
-    return false;
+    const QString exe = executable();
+    return !exe.isEmpty() && QProcess::startDetached(exe, { QStringLiteral("--minimized") });
 }
 
 QStringList dataDirs()

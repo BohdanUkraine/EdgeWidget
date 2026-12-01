@@ -23,6 +23,7 @@ public:
 
 signals:
     void backRequested();
+    void scrubPreviewHeld(bool held); // the playlist preview size slider is held: show the preview
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -45,6 +46,7 @@ private:
     void syncFromSettings();
     void syncAccount();
     void syncPlayer();
+    void syncVersions();
     void applyStyle();
     void pickCustomColor();
 
@@ -78,8 +80,7 @@ private:
     QPushButton *m_faderPlaylist = nullptr;
     QPushButton *m_volumeSystem = nullptr;
     QPushButton *m_volumeSpotify = nullptr;
-    QSlider *m_platterSpeed = nullptr;
-    QPushButton *m_platterTest = nullptr;
+    QLabel *m_playerVersion = nullptr;
 
     bool m_syncing = false;
     QString m_styleKey;

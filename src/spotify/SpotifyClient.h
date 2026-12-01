@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QTimer>
 #include <QImage>
+#include <QJsonObject>
 #include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
@@ -13,7 +14,6 @@
 #include <functional>
 
 class QJsonArray;
-class QJsonObject;
 class SpotifyAuth;
 
 struct LibraryItem
@@ -58,7 +58,11 @@ public:
     bool isLoading() const { return m_loading; }
     const QList<LibraryItem> &library() const { return m_library; }
     void refreshLibrary();
-    void fetchTracks(const LibraryItem &item, std::function<void(const QList<Track> &tracks, bool ok)> done);
+    // Tracks come from the disk cache when the source is unchanged (albums always; playlists by
+    // snapshot_id, Liked by total + first track — one small request), else from the API in full.
+    // progress, when given, gets the growing list page by page during a full fetch.
+    void fetchTracks(const LibraryItem &item, std::function<void(const QList<Track> &tracks, bool ok)> done,
+                     std::function<void(const QList<Track> &tracks)> progress = {});
     void fetchImage(const QString &url, QObject *context, std::function<void(const QImage &)> done);
     // Albums, singles and compilations, each kind newest first; owner is the release year.
     void fetchArtistAlbums(const QString &artistUri, std::function<void(const QList<LibraryItem> &albums, bool ok)> done);
@@ -66,6 +70,8 @@ public:
     void fetchItem(const QString &uri, std::function<void(const LibraryItem &item)> done);
 
     QString activeUri() const { return m_activeUri; }
+    // Finds the context (playlist, album) the current track plays from; currentTitle is the
+    // player's own title, to recognize API answers that still describe the previous track.
     void updateNowPlaying(const QString &currentTitle = {});
     void play(const QString &contextUri);
     static QString contextUri(const QString &link);
@@ -90,13 +96,22 @@ private:
     void request(const QByteArray &verb, const QString &path, const QByteArray &body, Reply done, int attempt = 0);
     void fetchPage(const QString &path, LibraryItem::Kind kind, QList<LibraryItem> collected,
                    std::function<void(QList<LibraryItem>, bool ok)> done);
-    void fetchTrackPage(const QString &path, QList<Track> collected, std::function<void(QList<Track>, int status)> done);
+    // complete: every page answered 200 (up to the end, or up to kMaxTracks)
+    void fetchTrackPage(const QString &path, QList<Track> collected,
+                        std::function<void(QList<Track>, int status, bool complete)> done,
+                        std::function<void(const QList<Track> &)> progress = {});
+    void fetchStamp(const LibraryItem &item, std::function<void(bool ok, const QJsonObject &stamp)> done);
+    // knownStamp: what fetchStamp has just said (skips asking again)
+    void fetchAllTracks(const LibraryItem &item, std::function<void(const QList<Track> &, bool)> done,
+                        std::function<void(const QList<Track> &)> progress, const QJsonObject &knownStamp = {});
+    void saveTrackCache(const LibraryItem &item, const QList<Track> &tracks, const QJsonObject &stamp);
     void fetchArtistAlbumPage(const QString &path, QList<LibraryItem> collected,
                               std::function<void(const QList<LibraryItem> &, bool)> done);
     void startPlayback(const QByteArray &body);
     void playOnAnyDevice(const QByteArray &body, int attempt = 0);
     void setActiveUri(const QString &uri);
     void rememberLastPlayed(const QJsonObject &player);
+    void queryNowPlaying(const QString &currentTitle, int attempt);
     void sendVolume();
     static QJsonObject localDevice(const QJsonArray &devices);
     void onLoggedOut(bool wasConnected);
@@ -114,6 +129,14 @@ private:
     QNetworkAccessManager m_nam;
     SpotifyAuth *m_auth;
 
+    struct TrackFetch // one page chain per uri; everyone who asked meanwhile shares it
+    {
+        QList<std::function<void(const QList<Track> &, bool)>> done;
+        QList<std::function<void(const QList<Track> &)>> progress;
+    };
+    QHash<QString, TrackFetch> m_trackFetches;
+    int m_accountGen = 0; // moves on at logout: fetches still under way don't write their cache
+
     QList<LibraryItem> m_library;
     QStringList m_recent;
     QHash<QString, QPair<QString, bool>> m_trackless; // playlist uri -> snapshot checked, no tracks in it
@@ -122,6 +145,7 @@ private:
     QString m_activeUri;
     QString m_lastContext;
     QString m_lastTrack;
+    int m_nowPlayingGen = 0; // retries of an older updateNowPlaying die when this moves on
     QElapsedTimer m_volumeRefused;
     QTimer m_volumeThrottle;
     int m_volumeWanted = -1;

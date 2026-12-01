@@ -2,6 +2,7 @@
 
 #include <QCursor>
 #include <QMouseEvent>
+#include <QPainterPath>
 #include <QToolTip>
 
 #include <algorithm>
@@ -17,14 +18,30 @@ constexpr int kPeekInset = 8;
 constexpr int kStackLayers = 2;
 constexpr int kMaxCards = 6;
 constexpr qreal kTauMs = 55.0;
+constexpr qreal kButtonH = 18.0;
+constexpr qreal kButtonPad = 9.0;
+constexpr qreal kButtonGap = 6.0;
+constexpr qreal kBarH = 3.0;
 const QColor kRed(0xE5, 0x48, 0x4D);
+const QColor kAmber(0xF2, 0xA9, 0x1E);
 
-QColor cardFill(const Theme &t)
+QColor kindColor(ErrorToasts::Kind kind)
+{
+    return kind == ErrorToasts::Kind::Notice ? kAmber : kRed;
+}
+
+// The glyph in the badge and the label of a primary button, on the card's colour.
+QColor onKindColor(ErrorToasts::Kind kind)
+{
+    return kind == ErrorToasts::Kind::Notice ? QColor(0x2B, 0x1F, 0x00) : QColor(Qt::white);
+}
+
+QColor cardFill(const Theme &t, const QColor &tint)
 {
     const qreal a = t.dark ? 0.14 : 0.07;
-    auto mix = [a](qreal bg, qreal red) { return bg + (red - bg) * a; };
-    return QColor::fromRgbF(mix(t.bg.redF(), kRed.redF()), mix(t.bg.greenF(), kRed.greenF()),
-                            mix(t.bg.blueF(), kRed.blueF()));
+    auto mix = [a](qreal bg, qreal c) { return bg + (c - bg) * a; };
+    return QColor::fromRgbF(mix(t.bg.redF(), tint.redF()), mix(t.bg.greenF(), tint.greenF()),
+                            mix(t.bg.blueF(), tint.blueF()));
 }
 }
 
@@ -45,31 +62,71 @@ void ErrorToasts::setAnchor(const QPoint &topLeft, int width)
     fitToCards();
 }
 
-void ErrorToasts::showError(const QString &message)
+void ErrorToasts::post(const Toast &toast, const QString &key)
 {
-    const QString text = message.simplified();
-    if (text.isEmpty())
+    Toast t = toast;
+    t.text = toast.text.simplified();
+    if (t.text.isEmpty())
         return;
 
-    Card card{ text };
+    if (!key.isEmpty()) {
+        for (Card &c : m_cards) {
+            if (c.closing || c.key != key)
+                continue;
+            c.toast = t;
+            m_hover = -1;
+            if (underMouse())
+                updateHover(logical(mapFromGlobal(QCursor::pos())));
+            update();
+            return;
+        }
+    }
+
+    Card card{ t, key };
     card.y = -kCardH;
-    for (int i = 0; i < m_cards.size(); ++i) {
-        if (!m_cards.at(i).closing && m_cards.at(i).text == text) {
-            card = m_cards.takeAt(i);
-            ++card.count;
-            break;
+    if (key.isEmpty()) {
+        for (int i = 0; i < m_cards.size(); ++i) {
+            const Card &c = m_cards.at(i);
+            if (!c.closing && c.key.isEmpty() && c.toast.text == t.text) {
+                card = m_cards.takeAt(i);
+                card.toast = t;
+                ++card.count;
+                break;
+            }
         }
     }
     m_cards.prepend(card);
-    int alive = 0;
-    for (Card &c : m_cards) {
-        if (!c.closing && ++alive > kMaxCards)
-            c.closing = true;
-    }
+    evictOldest();
     m_hover = -1;
     show();
     raise();
     animate();
+}
+
+void ErrorToasts::dismiss(const QString &key)
+{
+    bool found = false;
+    for (Card &c : m_cards) {
+        if (!c.closing && !key.isEmpty() && c.key == key) {
+            c.closing = true;
+            found = true;
+        }
+    }
+    if (!found)
+        return;
+    m_hover = -1;
+    QToolTip::hideText();
+    animate();
+}
+
+// Errors beyond kMaxCards go, oldest first; a keyed card stays until it's closed or dismissed.
+void ErrorToasts::evictOldest()
+{
+    int alive = 0;
+    for (Card &c : m_cards) {
+        if (!c.closing && c.key.isEmpty() && ++alive > kMaxCards)
+            c.closing = true;
+    }
 }
 
 ErrorToasts::Target ErrorToasts::target(int index) const
@@ -159,9 +216,26 @@ QRectF ErrorToasts::closeRect(const QRectF &card) const
     return QRectF(card.right() - kCardH, card.top(), kCardH, kCardH);
 }
 
+// Right-aligned, before the ×; in the order of the actions.
+QList<QRectF> ErrorToasts::actionRects(const Card &card, const QRectF &rect) const
+{
+    const QFontMetricsF fm(actionFont());
+    qreal right = card.toast.closable ? closeRect(rect).left() : rect.right() - 4;
+    QList<QRectF> rects;
+    for (int i = int(card.toast.actions.size()) - 1; i >= 0; --i) {
+        const qreal w = fm.horizontalAdvance(card.toast.actions.at(i).label) + 2 * kButtonPad;
+        rects.prepend(QRectF(right - w, rect.center().y() - kButtonH / 2, w, kButtonH));
+        right -= w + kButtonGap;
+    }
+    return rects;
+}
+
+// The count (×N) sits between this and the buttons / the ×.
 QRectF ErrorToasts::textRect(const Card &card, const QRectF &rect, const QFont &font) const
 {
-    qreal right = closeRect(rect).left();
+    qreal right = card.toast.closable ? closeRect(rect).left() : rect.right() - 8;
+    if (!card.toast.actions.isEmpty())
+        right = actionRects(card, rect).first().left() - 8;
     if (card.count > 1)
         right -= QFontMetricsF(font).horizontalAdvance(QStringLiteral("×%1").arg(card.count)) + 6;
     const qreal left = rect.left() + 26;
@@ -175,6 +249,13 @@ QFont ErrorToasts::textFont() const
     return f;
 }
 
+QFont ErrorToasts::actionFont() const
+{
+    QFont f = textFont();
+    f.setWeight(QFont::DemiBold);
+    return f;
+}
+
 int ErrorToasts::cardAt(const QPoint &pos) const
 {
     for (int i = 0; i < m_cards.size(); ++i) {
@@ -184,6 +265,19 @@ int ErrorToasts::cardAt(const QPoint &pos) const
             return i;
         if (!m_expanded)
             return -1;
+    }
+    return -1;
+}
+
+int ErrorToasts::actionAt(int card, const QPoint &pos) const
+{
+    if (card < 0)
+        return -1;
+    const Card &c = m_cards.at(card);
+    const QList<QRectF> rects = actionRects(c, cardRect(c));
+    for (int i = 0; i < rects.size(); ++i) {
+        if (rects.at(i).contains(pos))
+            return i;
     }
     return -1;
 }
@@ -203,13 +297,30 @@ void ErrorToasts::paintEvent(QPaintEvent *)
         p.setOpacity(c.opacity);
         const QRectF r = cardRect(c);
         const qreal depth = std::clamp(c.inset / kPeekInset, 0.0, qreal(kStackLayers));
+        const QColor color = kindColor(c.toast.kind);
+        const qreal half = kBorder / 2.0;
+        const QRectF outline = r.adjusted(half, half, -half, -half);
 
-        QColor border = kRed;
+        p.setPen(Qt::NoPen);
+        p.setBrush(cardFill(t, color));
+        p.drawRoundedRect(outline, kRadius, kRadius);
+        if (c.toast.progress >= 0.0) {
+            QPainterPath clip;
+            clip.addRoundedRect(outline, kRadius, kRadius);
+            p.save();
+            p.setClipPath(clip);
+            QColor track = color;
+            track.setAlphaF(0.25);
+            const QRectF bar(r.left(), r.bottom() - kBarH - half, r.width(), kBarH);
+            p.fillRect(bar, track);
+            p.fillRect(QRectF(bar.left(), bar.top(), bar.width() * std::clamp(c.toast.progress, 0.0, 1.0), kBarH), color);
+            p.restore();
+        }
+        QColor border = color;
         border.setAlphaF(1.0 - 0.3 * depth);
         p.setPen(QPen(border, kBorder));
-        p.setBrush(cardFill(t));
-        const qreal half = kBorder / 2.0;
-        p.drawRoundedRect(r.adjusted(half, half, -half, -half), kRadius, kRadius);
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(outline, kRadius, kRadius);
 
         const qreal content = std::clamp(1.0 - depth, 0.0, 1.0);
         if (content <= 0.0)
@@ -218,53 +329,83 @@ void ErrorToasts::paintEvent(QPaintEvent *)
 
         const QRectF badge(r.left() + 8, r.center().y() - 6, 12, 12);
         p.setPen(Qt::NoPen);
-        p.setBrush(kRed);
+        p.setBrush(color);
         p.drawEllipse(badge);
-        p.setPen(QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap));
+        p.setPen(QPen(onKindColor(c.toast.kind), 1.6, Qt::SolidLine, Qt::RoundCap));
         const qreal bx = badge.center().x();
         p.drawLine(QPointF(bx, badge.top() + 3.0), QPointF(bx, badge.center().y() + 1.0));
         p.drawPoint(QPointF(bx, badge.bottom() - 3.0));
 
         const QRectF x = closeRect(r);
-        const bool hot = i == m_hover && m_hoverClose;
-        if (hot) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(t.hover);
-            p.drawEllipse(x.adjusted(3, 3, -3, -3));
+        if (c.toast.closable) {
+            const bool hot = i == m_hover && m_hoverClose;
+            if (hot) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(t.hover);
+                p.drawEllipse(x.adjusted(3, 3, -3, -3));
+            }
+            p.setPen(QPen(hot ? t.text : t.subText, 1.5, Qt::SolidLine, Qt::RoundCap));
+            const QPointF cc = x.center();
+            constexpr qreal a = 3.5;
+            p.drawLine(cc + QPointF(-a, -a), cc + QPointF(a, a));
+            p.drawLine(cc + QPointF(a, -a), cc + QPointF(-a, a));
         }
-        p.setPen(QPen(hot ? t.text : t.subText, 1.5, Qt::SolidLine, Qt::RoundCap));
-        const QPointF cc = x.center();
-        constexpr qreal a = 3.5;
-        p.drawLine(cc + QPointF(-a, -a), cc + QPointF(a, a));
-        p.drawLine(cc + QPointF(a, -a), cc + QPointF(-a, a));
+
+        const QList<QRectF> buttons = actionRects(c, r);
+        p.setFont(actionFont());
+        for (int b = 0; b < buttons.size(); ++b) {
+            const Action &action = c.toast.actions.at(b);
+            const QRectF br = buttons.at(b).adjusted(0.5, 0.5, -0.5, -0.5);
+            const bool hot = i == m_hover && b == m_hoverAction;
+            if (action.primary) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(hot ? color.lighter(112) : color);
+                p.drawRoundedRect(br, kButtonH / 2, kButtonH / 2);
+                p.setPen(onKindColor(c.toast.kind));
+            } else {
+                QColor edge = color;
+                edge.setAlphaF(0.7);
+                p.setPen(QPen(edge, 1.0));
+                p.setBrush(hot ? QBrush(t.hover) : QBrush(Qt::NoBrush));
+                p.drawRoundedRect(br, kButtonH / 2, kButtonH / 2);
+                p.setPen(t.text);
+            }
+            p.drawText(br, Qt::AlignCenter, action.label);
+        }
+        p.setFont(f);
 
         const QRectF tr = textRect(c, r, f);
         if (c.count > 1) {
+            const qreal right = buttons.isEmpty() ? (c.toast.closable ? x.left() : r.right() - 8)
+                                                  : buttons.first().left() - 8;
             p.setPen(t.subText);
-            p.drawText(QRectF(tr.right(), r.top(), x.left() - tr.right(), r.height()), Qt::AlignCenter,
+            p.drawText(QRectF(tr.right(), r.top(), right - tr.right(), r.height()), Qt::AlignCenter,
                        QStringLiteral("×%1").arg(c.count));
         }
         p.setPen(t.text);
-        p.drawText(tr, Qt::AlignVCenter | Qt::AlignLeft, QFontMetricsF(f).elidedText(c.text, Qt::ElideRight, tr.width()));
+        p.drawText(tr, Qt::AlignVCenter | Qt::AlignLeft, QFontMetricsF(f).elidedText(c.toast.text, Qt::ElideRight, tr.width()));
     }
 }
 
 void ErrorToasts::updateHover(const QPoint &pos)
 {
     const int hover = cardAt(pos);
-    const bool onClose = hover >= 0 && closeRect(cardRect(m_cards.at(hover))).contains(pos);
-    if (hover == m_hover && onClose == m_hoverClose)
+    const int action = actionAt(hover, pos);
+    const bool onClose = hover >= 0 && action < 0 && m_cards.at(hover).toast.closable
+                         && closeRect(cardRect(m_cards.at(hover))).contains(pos);
+    if (hover == m_hover && onClose == m_hoverClose && action == m_hoverAction)
         return;
     m_hover = hover;
     m_hoverClose = onClose;
-    setCursor(onClose ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    m_hoverAction = action;
+    setCursor(onClose || action >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
 
     const QFont f = textFont();
-    if (hover >= 0 && !onClose) {
+    if (hover >= 0 && !onClose && action < 0) {
         const Card &c = m_cards.at(hover);
         const QRectF tr = textRect(c, cardRect(c), f);
-        if (QFontMetricsF(f).horizontalAdvance(c.text) > tr.width()) {
-            QToolTip::showText(QCursor::pos(), c.text, this);
+        if (QFontMetricsF(f).horizontalAdvance(c.toast.text) > tr.width()) {
+            QToolTip::showText(QCursor::pos(), c.toast.text, this);
             update();
             return;
         }
@@ -289,12 +430,30 @@ void ErrorToasts::mouseReleaseEvent(QMouseEvent *event)
         return;
     const QPoint pos = logical(event->position());
     const int hit = cardAt(pos);
-    if (hit < 0 || !closeRect(cardRect(m_cards.at(hit))).contains(pos))
+    if (hit < 0)
         return;
-    m_cards[hit].closing = true;
+    Card &card = m_cards[hit];
+    const int a = actionAt(hit, pos);
+    if (a >= 0) {
+        const Action action = card.toast.actions.at(a);
+        if (action.closes) {
+            card.closing = true;
+            m_hover = -1;
+            QToolTip::hideText();
+            animate();
+        }
+        if (action.run)
+            QTimer::singleShot(0, this, action.run); // it may post or dismiss cards
+        return;
+    }
+    if (!card.toast.closable || !closeRect(cardRect(card)).contains(pos))
+        return;
+    card.closing = true;
+    const QString key = card.key;
     m_hover = -1;
     QToolTip::hideText();
     animate();
+    emit closed(key);
 }
 
 void ErrorToasts::enterEvent(QEnterEvent *event)
@@ -308,6 +467,7 @@ void ErrorToasts::leaveEvent(QEvent *event)
     ScaledWidget::leaveEvent(event);
     m_hover = -1;
     m_hoverClose = false;
+    m_hoverAction = -1;
     QToolTip::hideText();
     setExpanded(false);
 }

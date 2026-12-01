@@ -18,6 +18,7 @@
 #include <QNetworkReply>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
@@ -30,8 +31,10 @@
 
 namespace {
 const QString kApi = QStringLiteral("https://api.spotify.com/v1");
-constexpr int kMaxTracks = 500;
+constexpr int kMaxTracks = 10000; // a sanity ceiling; real lists fit whole (and come from the disk cache)
 constexpr int kDeviceWaitAttempts = 18;
+constexpr int kNowPlayingRetries = 3; // extra /me/player asks while its answer looks transient
+constexpr int kNowPlayingRetryMs = 1600;
 constexpr int kVolumeIntervalMs = 300;
 
 QString libraryCachePath()
@@ -47,6 +50,39 @@ QString recentPath()
 QString tracklessPath()
 {
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/trackless.json";
+}
+
+QString trackCacheDir()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/tracks";
+}
+
+QString trackCachePath(QString uri)
+{
+    uri.replace(QLatin1Char(':'), QLatin1Char('_'));
+    return trackCacheDir() + "/" + uri + ".json";
+}
+
+QJsonArray packTracks(const QList<Track> &tracks)
+{
+    QJsonArray arr;
+    for (const Track &t : tracks)
+        arr.append(QJsonArray{ t.uri, t.name, t.artists, double(t.durationMs), t.imageUrl });
+    return arr;
+}
+
+QList<Track> unpackTracks(const QJsonArray &arr)
+{
+    QList<Track> tracks;
+    tracks.reserve(arr.size());
+    for (const QJsonValue &v : arr) {
+        const QJsonArray t = v.toArray();
+        if (t.size() < 5 || t.at(0).toString().isEmpty())
+            continue;
+        tracks.append({ t.at(0).toString(), t.at(1).toString(), t.at(2).toString(), qint64(t.at(3).toDouble()),
+                        t.at(4).toString() });
+    }
+    return tracks;
 }
 
 constexpr int kMaxRecent = 200;
@@ -137,6 +173,8 @@ void SpotifyClient::onLoggedOut(bool wasConnected)
     QFile::remove(libraryCachePath());
     QFile::remove(recentPath());
     QFile::remove(tracklessPath());
+    QDir(trackCacheDir()).removeRecursively();
+    ++m_accountGen;
     QSettings s;
     s.remove("spotify/lastContext");
     s.remove("spotify/lastTrack");
@@ -262,7 +300,7 @@ void SpotifyClient::checkTrackless()
             continue;
         const QString snapshot = it->snapshot;
         fetchTrackPage("/playlists/" + uri.section(':', -1) + "/items?limit=" + QString::number(kCheckMaxItems), {},
-                       [this, uri, snapshot](QList<Track> tracks, int status) {
+                       [this, uri, snapshot](QList<Track> tracks, int status, bool) {
                            if (status == 403 || status == 404) { // not readable here: leave it shown
                                m_trackless.insert(uri, { snapshot, false });
                                saveTrackless();
@@ -484,6 +522,7 @@ void SpotifyClient::fetchItem(const QString &uri, std::function<void(const Libra
         path += "?fields=name,images,owner(display_name)";
     request("GET", path, {}, [uri, kind = kinds.value(type), done](int status, const QByteArray &body) {
         if (status != 200) {
+            qDebug().noquote() << "[spotify] fetchItem" << uri << "->" << status;
             done({});
             return;
         }
@@ -626,35 +665,158 @@ void SpotifyClient::fetchPage(const QString &path, LibraryItem::Kind kind, QList
     });
 }
 
-void SpotifyClient::fetchTracks(const LibraryItem &item, std::function<void(const QList<Track> &, bool)> done)
+void SpotifyClient::fetchTracks(const LibraryItem &item, std::function<void(const QList<Track> &, bool)> done,
+                                std::function<void(const QList<Track> &)> progress)
 {
-    const QString id = item.uri.section(':', -1);
-    QString path;
-    switch (item.kind) {
-    case LibraryItem::Liked: path = "/me/tracks?limit=50"; break;
-    case LibraryItem::Album: path = "/albums/" + id + "/tracks?limit=50"; break;
-    case LibraryItem::Playlist: path = "/playlists/" + id + "/tracks?limit=100"; break;
-    case LibraryItem::Artist: path = "/artists/" + id + "/top-tracks"; break;
-    case LibraryItem::Folder: done({}, false); return;
+    if (item.kind == LibraryItem::Artist) { // top tracks: one small page, nothing to cache
+        fetchTrackPage("/artists/" + item.uri.section(':', -1) + "/top-tracks", {},
+                       [done](QList<Track> tracks, int status, bool) { done(tracks, status == 200 || !tracks.isEmpty()); });
+        return;
     }
-    fetchTrackPage(path, {}, [=](QList<Track> tracks, int status) {
-        if (status != 200 && status != 0 && item.kind == LibraryItem::Playlist && tracks.isEmpty()) {
-            // newer API versions renamed "tracks" to "items"
-            fetchTrackPage("/playlists/" + id + "/items?limit=100", {}, [done](QList<Track> t, int st) {
-                done(t, st == 200 || !t.isEmpty());
-            });
-            return;
-        }
-        done(tracks, status == 200 || !tracks.isEmpty());
+    if (item.kind == LibraryItem::Folder) {
+        done({}, false);
+        return;
+    }
+
+    QFile f(trackCachePath(item.uri));
+    QJsonObject cache;
+    if (f.open(QIODevice::ReadOnly))
+        cache = QJsonDocument::fromJson(f.readAll()).object();
+    const QList<Track> cached = unpackTracks(cache["tracks"].toArray());
+    if (cached.isEmpty()) { // no cache (or an unreadable file): everything from the API
+        fetchAllTracks(item, done, progress);
+        return;
+    }
+    auto useCache = [this, done, cached] {
+        QTimer::singleShot(0, this, [done, cached] { done(cached, true); });
+    };
+    if (item.kind == LibraryItem::Album) { // albums never change
+        useCache();
+        return;
+    }
+    // one small request decides: the cache as is, or everything anew
+    cache.remove("tracks");
+    fetchStamp(item, [this, item, done, progress, useCache, cache](bool ok, const QJsonObject &stamp) {
+        if (!ok)
+            useCache(); // offline: show what we have
+        else if (!stamp.isEmpty() && stamp == cache)
+            useCache();
+        else
+            fetchAllTracks(item, done, progress, stamp);
     });
 }
 
+// What the cache of a list is stamped with and checked against. Playlists: the snapshot_id
+// Spotify changes with every edit. Liked has none: its total and newest track, both from the
+// same small page on either side.
+void SpotifyClient::fetchStamp(const LibraryItem &item, std::function<void(bool ok, const QJsonObject &stamp)> done)
+{
+    if (item.kind == LibraryItem::Liked) {
+        request("GET", "/me/tracks?limit=1", {}, [done](int status, const QByteArray &body) {
+            const QJsonObject page = QJsonDocument::fromJson(body).object();
+            const QJsonArray items = page["items"].toArray();
+            const QString first =
+                items.isEmpty() ? QString() : items.first().toObject()["track"].toObject()["uri"].toString();
+            if (status != 200 || !page.contains("total")) {
+                done(status == 200, {});
+                return;
+            }
+            done(true, { { "count", page["total"].toInt() }, { "first", first } });
+        });
+        return;
+    }
+    request("GET", "/playlists/" + item.uri.section(':', -1) + "?fields=snapshot_id", {},
+            [done](int status, const QByteArray &body) {
+                const QString snapshot = QJsonDocument::fromJson(body).object()["snapshot_id"].toString();
+                if (status != 200 || snapshot.isEmpty()) {
+                    done(status == 200, {});
+                    return;
+                }
+                done(true, { { "snapshot", snapshot } });
+            });
+}
+
+void SpotifyClient::fetchAllTracks(const LibraryItem &item, std::function<void(const QList<Track> &, bool)> done,
+                                   std::function<void(const QList<Track> &)> progress, const QJsonObject &knownStamp)
+{
+    TrackFetch &waiters = m_trackFetches[item.uri];
+    waiters.done.append(done);
+    if (progress)
+        waiters.progress.append(progress);
+    if (waiters.done.size() > 1)
+        return; // the same pages are already on their way
+
+    const QString uri = item.uri;
+    const int account = m_accountGen;
+    auto report = [this, uri](const QList<Track> &tracks) {
+        const auto it = m_trackFetches.constFind(uri);
+        if (it == m_trackFetches.cend())
+            return;
+        for (const auto &p : it->progress)
+            p(tracks);
+    };
+    auto finishWith = [this, uri, item, account](const QJsonObject &stamp) {
+        return [this, uri, item, account, stamp](const QList<Track> &tracks, int status, bool complete) {
+            if (complete && account == m_accountGen) // not for an account logged out meanwhile
+                saveTrackCache(item, tracks, stamp);
+            const TrackFetch waiters = m_trackFetches.take(uri);
+            const bool ok = status == 200 || !tracks.isEmpty();
+            for (const auto &d : waiters.done)
+                d(tracks, ok);
+        };
+    };
+    const QString id = uri.section(':', -1);
+    if (item.kind == LibraryItem::Album) {
+        fetchTrackPage("/albums/" + id + "/tracks?limit=50", {}, finishWith({}), report);
+        return;
+    }
+    // The stamp is taken BEFORE the pages: should the list change while they load, the saved
+    // stamp is older than the current one and the next open fetches it all again.
+    auto pages = [this, item, id, finishWith, report](const QJsonObject &stamp) {
+        auto finish = finishWith(stamp);
+        if (item.kind == LibraryItem::Liked) {
+            fetchTrackPage("/me/tracks?limit=50", {}, finish, report);
+            return;
+        }
+        fetchTrackPage("/playlists/" + id + "/tracks?limit=100", {},
+                       [this, id, finish, report](QList<Track> tracks, int st, bool complete) {
+                           if (st != 200 && st != 0 && tracks.isEmpty()) {
+                               // newer API versions renamed "tracks" to "items"
+                               fetchTrackPage("/playlists/" + id + "/items?limit=100", {}, finish, report);
+                               return;
+                           }
+                           finish(tracks, st, complete);
+                       },
+                       report);
+    };
+    if (!knownStamp.isEmpty()) {
+        pages(knownStamp);
+        return;
+    }
+    fetchStamp(item, [pages](bool, const QJsonObject &stamp) { pages(stamp); });
+}
+
+void SpotifyClient::saveTrackCache(const LibraryItem &item, const QList<Track> &tracks, const QJsonObject &stamp)
+{
+    if (item.kind != LibraryItem::Album && stamp.isEmpty())
+        return; // nothing to check it against later: better a refetch than a cache nothing invalidates
+    QJsonObject meta = stamp;
+    meta.insert("tracks", packTracks(tracks));
+    QDir().mkpath(trackCacheDir());
+    QSaveFile f(trackCachePath(item.uri));
+    if (!f.open(QIODevice::WriteOnly))
+        return;
+    f.write(QJsonDocument(meta).toJson(QJsonDocument::Compact));
+    f.commit();
+}
+
 void SpotifyClient::fetchTrackPage(const QString &path, QList<Track> collected,
-                                   std::function<void(QList<Track>, int)> done)
+                                   std::function<void(QList<Track>, int, bool)> done,
+                                   std::function<void(const QList<Track> &)> progress)
 {
     request("GET", path, {}, [=](int status, const QByteArray &body) mutable {
         if (status != 200) {
-            done(collected, status);
+            done(collected, status, false);
             return;
         }
         const QJsonObject page = QJsonDocument::fromJson(body).object();
@@ -672,10 +834,13 @@ void SpotifyClient::fetchTrackPage(const QString &path, QList<Track> collected,
                                qint64(t["duration_ms"].toDouble()), pickImage(t["album"].toObject()["images"].toArray()) });
         }
         const QString next = page["next"].toString();
-        if (!next.isEmpty() && collected.size() < kMaxTracks)
-            fetchTrackPage(next, collected, done);
-        else
-            done(collected, status);
+        if (!next.isEmpty() && collected.size() < kMaxTracks) {
+            if (progress)
+                progress(collected);
+            fetchTrackPage(next, collected, done, progress);
+        } else {
+            done(collected, status, true); // the end, or as much as is kept (kMaxTracks): either way whole
+        }
     });
 }
 
@@ -690,18 +855,54 @@ void SpotifyClient::setActiveUri(const QString &uri)
 
 void SpotifyClient::updateNowPlaying(const QString &currentTitle)
 {
+    ++m_nowPlayingGen;
+    queryNowPlaying(currentTitle, 0);
+}
+
+void SpotifyClient::queryNowPlaying(const QString &currentTitle, int attempt)
+{
     if (!isConnected())
         return;
-    request("GET", "/me/player", {}, [this, currentTitle](int status, const QByteArray &body) {
+    const int gen = m_nowPlayingGen;
+    request("GET", "/me/player", {}, [this, currentTitle, attempt, gen](int status, const QByteArray &body) {
+        if (gen != m_nowPlayingGen)
+            return;
+        const bool more = attempt < kNowPlayingRetries;
+        auto retry = [this, currentTitle, attempt, gen] {
+            QTimer::singleShot(kNowPlayingRetryMs, this, [this, currentTitle, attempt, gen] {
+                if (gen == m_nowPlayingGen)
+                    queryNowPlaying(currentTitle, attempt + 1);
+            });
+        };
         if (status == 200) {
             const QJsonObject player = QJsonDocument::fromJson(body).object();
+            const QString context = player["context"].toObject()["uri"].toString();
+            const QString track = player["item"].toObject()["name"].toString();
+            // An answer still about the previous track, or the null context the API returns for
+            // a moment after a change: ask again before touching the shown playlist.
+            const bool stale = !currentTitle.isEmpty() && track != currentTitle;
+            if (more && (stale || (context.isEmpty() && player["is_playing"].toBool()))) {
+                qDebug().noquote() << "[spotify] transient /me/player answer" << attempt << "| track" << track
+                                   << "| context" << (context.isEmpty() ? QStringLiteral("-") : context);
+                retry();
+                return;
+            }
             rememberLastPlayed(player);
-            setActiveUri(player["context"].toObject()["uri"].toString());
+            setActiveUri(context);
             return;
         }
-        // 204: no active session (paused since before): the remembered playlist, if its track is still loaded
-        if (status == 204)
+        if (status == 204) {
+            // 204 right after a track change is the API lagging behind an active session
+            if (more && !currentTitle.isEmpty() && currentTitle != m_lastTrack) {
+                retry();
+                return;
+            }
+            // no active session (paused since before): the remembered playlist, if its track is still loaded
             setActiveUri(currentTitle.isEmpty() || currentTitle == m_lastTrack ? m_lastContext : QString());
+            return;
+        }
+        if (more && (status == 0 || status == 429 || status >= 500))
+            retry(); // the network blinked
     });
 }
 
@@ -736,6 +937,7 @@ void SpotifyClient::play(const QString &contextUri)
         return;
     }
     setActiveUri(contextUri);
+    ++m_nowPlayingGen; // answers already in flight are about what played before
     startPlayback(json({ { "context_uri", contextUri }, { "offset", QJsonObject{ { "position", 0 } } },
                           { "position_ms", 0 } })); // from the top, not where it stopped last time
 }
@@ -756,6 +958,7 @@ void SpotifyClient::playTrack(const LibraryItem &context, const QList<Track> &tr
         body["offset"] = QJsonObject{ { "uri", tracks.at(index).uri } };
     }
     setActiveUri(context.uri);
+    ++m_nowPlayingGen; // answers already in flight are about what played before
     startPlayback(json(body));
 }
 
@@ -841,8 +1044,13 @@ void SpotifyClient::fetchPlayback(std::function<void(const MediaState &, const Q
             st.album = album["name"].toString();
             st.deviceName = o["device"].toObject()["name"].toString();
             coverUrl = pickImage(album["images"].toArray());
-            rememberLastPlayed(o);
-            setActiveUri(o["context"].toObject()["uri"].toString());
+            // Playing with no context is, for a moment after a track change, the API lagging:
+            // updateNowPlaying (it asks again) settles that; a real one (radio) comes through it too.
+            const QString context = o["context"].toObject()["uri"].toString();
+            if (!context.isEmpty() || !st.playing) {
+                rememberLastPlayed(o);
+                setActiveUri(context);
+            }
         }
         done(st, coverUrl);
     });

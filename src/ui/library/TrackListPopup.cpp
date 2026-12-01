@@ -37,8 +37,12 @@ TrackListPopup::TrackListPopup(SpotifyClient *spotify, CoverCache *covers, QWidg
         update();
     });
     connect(&m_anim, &QVariantAnimation::finished, this, [this] {
-        if (!m_open)
+        if (!m_open) {
             hide();
+            m_tracks = {}; // the list can be thousands of tracks: not kept while closed
+            m_previewIndex = -1;
+            m_boxPositioned = false;
+        }
     });
 
     m_scrollAnim.setDuration(kPreviewAnimMs);
@@ -86,7 +90,9 @@ QRect TrackListPopup::tracksRect() const
 
 int TrackListPopup::maxScroll() const
 {
-    return std::max(0, int(m_tracks.size()) * kTrackH - tracksRect().height());
+    // while pages load, one extra row holds the «Завантажую ще…» footer
+    const int rows = int(m_tracks.size()) + (m_state == TracksState::Loading && !m_tracks.isEmpty() ? 1 : 0);
+    return std::max(0, rows * kTrackH - tracksRect().height());
 }
 
 void TrackListPopup::setArea(const QRect &column, int panelTop, int panelBottom)
@@ -121,7 +127,7 @@ TrackListPopup::Hover TrackListPopup::hitTest(const QPoint &pos) const
     if (h.part != RowPart::None)
         return h;
     const QRect list = tracksRect();
-    if (m_state == TracksState::Ready && list.contains(pos)) {
+    if (!m_tracks.isEmpty() && list.contains(pos)) {
         const int index = (pos.y() - list.top() + m_scroll.offset) / kTrackH;
         if (index >= 0 && index < m_tracks.size())
             h.track = index;
@@ -142,15 +148,29 @@ void TrackListPopup::open(const LibraryItem &item, int rowTop)
     m_boxPositioned = false;
 
     const int id = ++m_requestId;
-    m_spotify->fetchTracks(item, [this, id](const QList<Track> &tracks, bool ok) {
-        if (id != m_requestId)
-            return;
-        m_tracks = tracks;
-        m_state = ok ? TracksState::Ready : TracksState::Failed;
-        syncPreviewFromNowTitle();
-        applyReveal();
-        update();
-    });
+    m_spotify->fetchTracks(
+        item,
+        [this, id](const QList<Track> &tracks, bool ok) {
+            if (id != m_requestId)
+                return;
+            m_tracks = tracks;
+            m_state = ok ? TracksState::Ready : TracksState::Failed;
+            m_scroll.clamp(maxScroll()); // the loading footer is gone
+            m_hover = {};
+            if (!m_previewPinned) // a track clicked while pages were still coming stays marked
+                syncPreviewFromNowTitle();
+            applyReveal();
+            update();
+        },
+        [this, id](const QList<Track> &tracks) { // a page arrived; more are coming
+            if (id != m_requestId)
+                return;
+            m_tracks = tracks;
+            if (!m_previewPinned)
+                syncPreviewFromNowTitle();
+            applyReveal();
+            update();
+        });
 
     if (!m_open) {
         QScreen *screen = QGuiApplication::screenAt(QPoint(m_column.left(), m_panelTop));
@@ -257,11 +277,14 @@ void TrackListPopup::revealNowPlaying(const QString &uri)
 
 void TrackListPopup::applyReveal()
 {
-    if (m_revealUri.isEmpty() || !m_open || m_item.uri != m_revealUri || m_state == TracksState::Loading)
+    if (m_revealUri.isEmpty() || !m_open || m_item.uri != m_revealUri)
         return;
-    m_revealUri.clear();
     if (!m_previewPinned)
         syncPreviewFromNowTitle();
+    // pages are still coming and the song is not among them yet: wait for the next ones
+    if (m_state == TracksState::Loading && m_previewIndex < 0)
+        return;
+    m_revealUri.clear();
     if (m_previewIndex >= 0)
         scrollToIndex(m_previewIndex);
 }
@@ -351,7 +374,7 @@ void TrackListPopup::paintTracks(QPainter &p, const QRect &list)
     p.setOpacity(std::clamp((m_t - 0.4) / 0.6, 0.0, 1.0));
     p.setClipRect(list, Qt::IntersectClip);
     p.translate(0, (1.0 - m_t) * 24);
-    if (m_state != TracksState::Ready || m_tracks.isEmpty()) {
+    if (m_tracks.isEmpty()) {
         QFont f = font();
         f.setPixelSize(11);
         p.setFont(f);
@@ -372,6 +395,17 @@ void TrackListPopup::paintTracks(QPainter &p, const QRect &list)
             const QImage cover = m_covers->get(t.imageUrl.isEmpty() ? m_item.imageUrl : t.imageUrl);
             paintTrack(p, font(), row, cover, t, m_hover.track == i && !m_scroll.dragged, current, m_playing,
                        !showBox);
+        }
+        if (m_state == TracksState::Loading) {
+            const QRect row(list.left(), list.top() + int(m_tracks.size()) * kTrackH - m_scroll.offset, list.width(),
+                            kTrackH);
+            if (row.top() < list.bottom()) {
+                QFont f = font();
+                f.setPixelSize(11);
+                p.setFont(f);
+                p.setPen(th().subText);
+                p.drawText(row, Qt::AlignCenter, tr("Завантажую ще…"));
+            }
         }
         if (showBox) {
             const QRect box(list.left(), list.top() + int(std::lround(m_boxY)) - m_scroll.offset, list.width(), kTrackH);

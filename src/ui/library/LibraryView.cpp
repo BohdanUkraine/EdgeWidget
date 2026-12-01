@@ -66,7 +66,7 @@ LibraryView::LibraryView(SpotifyClient *spotify, CoverCache *covers, QWidget *pa
         }
         emit pageChanged(); // also covers a renamed folder
         m_scroll.clamp(maxScroll());
-        if (m_detail && rowOf(folder(), m_detailUri) < 0)
+        if (m_detail && !m_detailExternal && rowOf(folder(), m_detailUri) < 0)
             closeDetail();
         update();
     });
@@ -187,6 +187,7 @@ int LibraryView::maxScroll() const
 void LibraryView::openDetail(const LibraryItem &item, int row)
 {
     m_detail = true;
+    m_detailExternal = false;
     m_detailUri = item.uri;
     m_detailOpen = true;
     m_hover = {};
@@ -308,6 +309,14 @@ bool LibraryView::reveal(const QString &uri)
     m_scrollAnim.setEndValue(target);
     m_scrollAnim.start();
     return true;
+}
+
+void LibraryView::openExternal(const LibraryItem &item)
+{
+    if (m_detailOpen && m_detailUri == item.uri)
+        return;
+    openDetail(item, rowOf(folder(), item.uri)); // no row: anchored at the top of the list
+    m_detailExternal = true;
 }
 
 LibraryView::Hover LibraryView::hitTest(const QPoint &pos) const

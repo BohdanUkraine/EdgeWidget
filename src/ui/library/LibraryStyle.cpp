@@ -277,7 +277,12 @@ void paintTrack(QPainter &p, const QFont &base, const QRect &row, const QImage &
     QFont sub = base;
     sub.setPixelSize(11);
 
-    const QRectF art(row.x() + 4, row.y() + (kTrackH - kTrackArt) / 2.0, kTrackArt, kTrackArt);
+    // Laid out for kTrackH and centred in the row: a shorter row (the playlist preview's small
+    // boxes) keeps both lines whole and shrinks only the cover.
+    const int h = row.height();
+    const qreal dy = (h - kTrackH) / 2.0;
+    const int artSize = std::min(kTrackArt, h - 6);
+    const QRectF art(row.x() + 4, row.y() + (h - artSize) / 2.0, artSize, artSize);
     QPainterPath artPath;
     artPath.addRoundedRect(art, 3, 3);
     if (!cover.isNull()) {
@@ -309,13 +314,13 @@ void paintTrack(QPainter &p, const QFont &base, const QRect &row, const QImage &
     const int textW = row.right() - 10 - durW - textX;
     p.setFont(title);
     p.setPen(current ? th().accent : th().text);
-    p.drawText(QRect(textX, row.y() + 3, textW, 19), Qt::AlignLeft | Qt::AlignVCenter,
+    p.drawText(QRectF(textX, row.y() + 3 + dy, textW, 19), Qt::AlignLeft | Qt::AlignVCenter,
                QFontMetrics(title).elidedText(track.name, Qt::ElideRight, textW));
     p.setFont(sub);
     p.setPen(th().subText);
-    p.drawText(QRect(textX, row.y() + 21, textW, 16), Qt::AlignLeft | Qt::AlignVCenter,
+    p.drawText(QRectF(textX, row.y() + 21 + dy, textW, 16), Qt::AlignLeft | Qt::AlignVCenter,
                QFontMetrics(sub).elidedText(track.artists, Qt::ElideRight, textW));
-    p.drawText(QRect(row.right() - 10 - durW, row.y(), durW, kTrackH), Qt::AlignRight | Qt::AlignVCenter,
+    p.drawText(QRect(row.right() - 10 - durW, row.y(), durW, h), Qt::AlignRight | Qt::AlignVCenter,
                formatTime(track.durationMs));
 
     if (current && drawBorder) {
