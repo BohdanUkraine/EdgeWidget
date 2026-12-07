@@ -12,14 +12,16 @@ class QPushButton;
 class QScrollArea;
 class QSlider;
 class DeviceController;
+class MusicLibrary;
 class SpotifyClient;
+class YouTubeMusicClient;
 
 class SettingsPage : public QWidget
 {
     Q_OBJECT
 
 public:
-    SettingsPage(SpotifyClient *spotify, DeviceController *device, QWidget *parent = nullptr);
+    SettingsPage(MusicLibrary *music, DeviceController *device, QWidget *parent = nullptr);
 
 signals:
     void backRequested();
@@ -51,6 +53,7 @@ private:
     void pickCustomColor();
 
     SpotifyClient *m_spotify;
+    YouTubeMusicClient *m_ytm;
     DeviceController *m_device;
     QScrollArea *m_scrollArea = nullptr;
 
@@ -75,6 +78,10 @@ private:
     QPushButton *m_login = nullptr;
     QPushButton *m_reload = nullptr;
     QPushButton *m_logout = nullptr;
+    QLabel *m_ytmStatus = nullptr;
+    QPushButton *m_ytmLogin = nullptr;
+    QPushButton *m_ytmReload = nullptr;
+    QPushButton *m_ytmLogout = nullptr;
     QLabel *m_playerStatus = nullptr;
     QPushButton *m_faderTimeline = nullptr;
     QPushButton *m_faderPlaylist = nullptr;

@@ -3,9 +3,11 @@
 #include "platform/AppInit.h"
 #include "platform/Autostart.h"
 #include "playback/MediaController.h"
+#include "playback/MusicLibrary.h"
 #include "spotify/SpotifyClient.h"
 #include "ui/EdgePanel.h"
 #include "ui/TrayIcon.h"
+#include "youtube/YouTubeMusicClient.h"
 
 #include <QApplication>
 
@@ -25,8 +27,10 @@ int main(int argc, char *argv[])
     MediaController media;
     SpotifyClient spotify;
     media.setRemote(&spotify);
-    DeviceController device(&media, &spotify);
-    EdgePanel panel(&media, &spotify, &device);
+    YouTubeMusicClient youtubeMusic;
+    MusicLibrary music(&media, &spotify, &youtubeMusic);
+    DeviceController device(&media, &music);
+    EdgePanel panel(&media, &music, &device);
     panel.show();
 
     TrayIcon tray(&panel);

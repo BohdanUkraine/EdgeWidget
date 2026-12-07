@@ -1,7 +1,8 @@
 #pragma once
 
 #include "app/AppSettings.h"
-#include "spotify/SpotifyClient.h"
+#include "app/LibraryTypes.h"
+#include "playback/MusicLibrary.h"
 
 #include <QColor>
 #include <QHash>
@@ -26,6 +27,10 @@ QString itemName(const LibraryItem &item);
 QString itemSubtitle(const LibraryItem &item); // "Плейлист • owner"
 // Cover, or Liked's heart, or a placeholder; artists round.
 void paintArt(QPainter &p, const QFont &base, const QRectF &r, const LibraryItem &item, const QImage &cover);
+
+// The service's own mark, simplified: Spotify's three waves on green, YouTube Music's ring and
+// play button on red. A badge on covers, a logo on the connect tiles.
+void paintServiceMark(QPainter &p, const QRectF &r, MediaSource source);
 
 QRectF artRect(const QRect &row);
 QRect nfcRect(const QRect &row);
@@ -75,7 +80,7 @@ class CoverCache : public QObject
     Q_OBJECT
 
 public:
-    explicit CoverCache(SpotifyClient *spotify, QObject *parent = nullptr);
+    explicit CoverCache(MusicLibrary *music, QObject *parent = nullptr);
 
     QImage get(const QString &url);
 
@@ -83,7 +88,7 @@ signals:
     void coverReady();
 
 private:
-    SpotifyClient *m_spotify;
+    MusicLibrary *m_music;
     QHash<QString, QImage> m_covers;
     QSet<QString> m_requested;
 };

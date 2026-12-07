@@ -8,7 +8,7 @@
 class DeviceController;
 class MediaController;
 class PanelContent;
-class SpotifyClient;
+class MusicLibrary;
 
 class EdgePanel : public QWidget
 {
@@ -16,7 +16,7 @@ class EdgePanel : public QWidget
     Q_PROPERTY(qreal reveal READ reveal WRITE setReveal)
 
 public:
-    EdgePanel(MediaController *media, SpotifyClient *spotify, DeviceController *device, QWidget *parent = nullptr);
+    EdgePanel(MediaController *media, MusicLibrary *music, DeviceController *device, QWidget *parent = nullptr);
 
     qreal reveal() const { return m_reveal; }
     void setReveal(qreal value);

@@ -1,5 +1,7 @@
 #include "ui/library/LibraryStyle.h"
 
+#include "youtube/YtmLink.h"
+
 #include <QPainter>
 #include <QPainterPath>
 #include <QWheelEvent>
@@ -36,8 +38,9 @@ void paintArt(QPainter &p, const QFont &base, const QRectF &r, const LibraryItem
 
     if (item.kind == LibraryItem::Liked) {
         QLinearGradient g(r.topLeft(), r.bottomRight());
-        g.setColorAt(0, QColor(69, 10, 245));
-        g.setColorAt(1, QColor(196, 239, 217));
+        const bool ytm = YtmLink::isYtm(item.uri); // YouTube Music's own Liked: in its red
+        g.setColorAt(0, ytm ? QColor(160, 0, 20) : QColor(69, 10, 245));
+        g.setColorAt(1, ytm ? QColor(255, 120, 110) : QColor(196, 239, 217));
         p.setPen(Qt::NoPen);
         p.setBrush(g);
         p.drawPath(path);
@@ -139,6 +142,46 @@ QString itemSubtitle(const LibraryItem &item)
     return item.owner.isEmpty() ? kind : kind + QStringLiteral(" • ") + item.owner;
 }
 
+void paintServiceMark(QPainter &p, const QRectF &r, MediaSource source)
+{
+    p.save();
+    p.setPen(Qt::NoPen);
+    const QPointF c = r.center();
+    const qreal d = r.width();
+    if (source == MediaSource::Spotify) {
+        p.setBrush(QColor(0x1E, 0xD7, 0x60));
+        p.drawEllipse(r);
+        p.setBrush(Qt::NoBrush);
+        // thinner waves further down; never under a pixel, so a small badge still shows three
+        const qreal widths[] = { std::max(1.1, d * 0.10), std::max(1.0, d * 0.085), std::max(0.9, d * 0.07) };
+        const qreal spans[] = { 0.62, 0.50, 0.38 };
+        for (int i = 0; i < 3; ++i) {
+            const qreal half = d * spans[i] / 2;
+            const qreal y = c.y() - d * 0.16 + i * d * 0.19;
+            QPainterPath wave;
+            wave.moveTo(c.x() - half, y);
+            wave.quadTo(c.x(), y - d * 0.11, c.x() + half, y + d * 0.04);
+            p.setPen(QPen(QColor(0, 0, 0), widths[i], Qt::SolidLine, Qt::RoundCap));
+            p.drawPath(wave);
+        }
+    } else {
+        p.setBrush(QColor(0xFF, 0x00, 0x00));
+        p.drawEllipse(r);
+        const bool small = d < 20; // a badge: the ring would blur into the button, the button alone reads
+        if (!small) {
+            p.setPen(QPen(Qt::white, d * 0.045));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(c, d * 0.29, d * 0.29);
+        }
+        p.setPen(Qt::NoPen);
+        p.setBrush(Qt::white);
+        const qreal s = d * (small ? 0.2 : 0.13);
+        p.drawPolygon(QPolygonF({ QPointF(c.x() - s * 0.75, c.y() - s), QPointF(c.x() - s * 0.75, c.y() + s),
+                                  QPointF(c.x() + s, c.y()) }));
+    }
+    p.restore();
+}
+
 QRectF artRect(const QRect &row)
 {
     return QRectF(row.x() + 2, row.y() + (kRowH - kArt) / 2.0, kArt, kArt);
@@ -193,6 +236,15 @@ void paintRow(QPainter &p, const QFont &base, const QRect &row, const LibraryIte
         } else {
             p.drawPolygon(playTriangle(c, 7));
         }
+    }
+    // whose it is, in a list of both: the service's mark, small, on the cover's corner
+    const bool ytm = YtmLink::isYtm(item.uri);
+    if (ytm || item.uri.startsWith(QLatin1String("spotify:"))) {
+        const QRectF badge(art.right() - 11, art.bottom() - 11, 13, 13);
+        p.setPen(Qt::NoPen);
+        p.setBrush(th().bg); // a thin ring of the background parts it from the cover
+        p.drawEllipse(badge.adjusted(-1.2, -1.2, 1.2, 1.2));
+        paintServiceMark(p, badge, ytm ? MediaSource::YouTubeMusic : MediaSource::Spotify);
     }
 
     const QRect nfc = nfcRect(row);
@@ -409,9 +461,9 @@ QString nfcTooltip()
 
 }
 
-CoverCache::CoverCache(SpotifyClient *spotify, QObject *parent)
+CoverCache::CoverCache(MusicLibrary *music, QObject *parent)
     : QObject(parent)
-    , m_spotify(spotify)
+    , m_music(music)
 {
 }
 
@@ -424,11 +476,15 @@ QImage CoverCache::get(const QString &url)
         return *it;
     if (!m_requested.contains(url)) {
         m_requested.insert(url);
-        m_spotify->fetchImage(url, this, [this, url](const QImage &img) {
+        m_music->fetchImage(url, this, [this, url](const QImage &img) {
             if (img.isNull())
                 return;
-            m_covers.insert(url, img.scaled(LibraryStyle::kCoverPx, LibraryStyle::kCoverPx,
-                                            Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+            // square: a 16:9 video frame (YouTube) keeps its middle, where a song's cover sits
+            const QImage scaled = img.scaled(LibraryStyle::kCoverPx, LibraryStyle::kCoverPx,
+                                             Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            m_covers.insert(url, scaled.copy((scaled.width() - LibraryStyle::kCoverPx) / 2,
+                                             (scaled.height() - LibraryStyle::kCoverPx) / 2, LibraryStyle::kCoverPx,
+                                             LibraryStyle::kCoverPx));
             emit coverReady();
         });
     }

@@ -36,6 +36,7 @@ endif()
 qt_add_executable(EdgeWidget WIN32 MACOSX_BUNDLE
     src/main.cpp
     src/app/AppSettings.cpp src/app/AppSettings.h
+    src/app/LibraryTypes.h
     src/app/Localization.cpp src/app/Localization.h
     src/app/MediaState.h
     src/ui/EdgePanel.cpp src/ui/EdgePanel.h
@@ -49,6 +50,7 @@ qt_add_executable(EdgeWidget WIN32 MACOSX_BUNDLE
     src/ui/TabStrip.cpp src/ui/TabStrip.h
     src/ui/SettingsPage.cpp src/ui/SettingsPage.h
     src/ui/SpotifySetup.cpp src/ui/SpotifySetup.h
+    src/ui/YouTubeSetup.cpp src/ui/YouTubeSetup.h
     src/ui/TrayIcon.cpp src/ui/TrayIcon.h
     src/ui/VinylIcon.cpp src/ui/VinylIcon.h
     src/ui/VolumeOverlay.cpp src/ui/VolumeOverlay.h
@@ -57,6 +59,7 @@ qt_add_executable(EdgeWidget WIN32 MACOSX_BUNDLE
     src/ui/library/LibraryStyle.cpp src/ui/library/LibraryStyle.h
     src/ui/library/TrackListPopup.cpp src/ui/library/TrackListPopup.h
     src/playback/MediaController.cpp src/playback/MediaController.h
+    src/playback/MusicLibrary.cpp src/playback/MusicLibrary.h
     src/playback/VolumeController.cpp src/playback/VolumeController.h
     src/device/MediaSpinProtocol.cpp src/device/MediaSpinProtocol.h
     src/device/BleLink.cpp src/device/BleLink.h
@@ -66,6 +69,11 @@ qt_add_executable(EdgeWidget WIN32 MACOSX_BUNDLE
     src/spotify/SpotifyClient.cpp src/spotify/SpotifyClient.h
     src/spotify/SpotifyLauncher.cpp src/spotify/SpotifyLauncher.h
     src/spotify/SpotifyLocalLibrary.cpp src/spotify/SpotifyLocalLibrary.h
+    src/youtube/BrowserLink.cpp src/youtube/BrowserLink.h
+    src/youtube/GoogleAuth.cpp src/youtube/GoogleAuth.h
+    src/youtube/YouTubeMusicPlayer.cpp src/youtube/YouTubeMusicPlayer.h
+    src/youtube/YouTubeMusicClient.cpp src/youtube/YouTubeMusicClient.h
+    src/youtube/YtmLink.cpp src/youtube/YtmLink.h
     src/platform/AppInit.h
     src/platform/AppVolume.h
     src/platform/Autostart.h
@@ -77,6 +85,16 @@ qt_add_executable(EdgeWidget WIN32 MACOSX_BUNDLE
 )
 
 target_compile_definitions(EdgeWidget PRIVATE EDGEWIDGET_VERSION="${PROJECT_VERSION}")
+
+# A Google OAuth client (type "Desktop app") built in, so YouTube Music signs in without everyone
+# making their own: pass both at configure time (they stay in the build dir's cache, not in git).
+# Empty: the widget asks for one in its setup dialog.
+set(EDGEWIDGET_GOOGLE_CLIENT_ID "" CACHE STRING "Google OAuth Desktop client ID for YouTube Music")
+set(EDGEWIDGET_GOOGLE_CLIENT_SECRET "" CACHE STRING "Google OAuth Desktop client secret for YouTube Music")
+if(EDGEWIDGET_GOOGLE_CLIENT_ID AND EDGEWIDGET_GOOGLE_CLIENT_SECRET)
+    set_source_files_properties(src/youtube/GoogleAuth.cpp PROPERTIES COMPILE_DEFINITIONS
+        "EDGEWIDGET_GOOGLE_CLIENT_ID=\"${EDGEWIDGET_GOOGLE_CLIENT_ID}\";EDGEWIDGET_GOOGLE_CLIENT_SECRET=\"${EDGEWIDGET_GOOGLE_CLIENT_SECRET}\"")
+endif()
 
 if(WIN32)
     target_sources(EdgeWidget PRIVATE
@@ -159,6 +177,8 @@ if(WIN32)
     install(FILES THIRD_PARTY_NOTICES.txt DESTINATION .)
     install(DIRECTORY licenses/ DESTINATION licenses OPTIONAL)
     install(FILES ${qtbase_uk} DESTINATION translations)
+    # YouTube Music is seen through it: loaded into Firefox from here (until it is signed)
+    install(DIRECTORY browser-extension/ DESTINATION browser-extension)
 
     set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION .)
     set(CMAKE_INSTALL_UCRT_LIBRARIES OFF)

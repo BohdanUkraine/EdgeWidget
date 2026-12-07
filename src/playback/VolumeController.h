@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QObject>
 
+class MediaController;
 class SpotifyClient;
 
 class VolumeController : public QObject
@@ -10,7 +11,7 @@ class VolumeController : public QObject
     Q_OBJECT
 
 public:
-    explicit VolumeController(SpotifyClient *spotify, QObject *parent = nullptr);
+    VolumeController(SpotifyClient *spotify, MediaController *media, QObject *parent = nullptr);
 
     void set(int percent);
     void step(int delta);
@@ -27,6 +28,7 @@ private:
     void remember(int percent);
 
     SpotifyClient *m_spotify;
+    MediaController *m_media;
     bool m_viaMixer = false; // not signed in to Spotify: its volume in the OS mixer
     int m_level = -1;
     QElapsedTimer m_levelAt;

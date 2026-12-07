@@ -4,7 +4,9 @@
 #include "device/BleLink.h"
 #include "device/FirmwareUpdater.h"
 #include "playback/MediaController.h"
+#include "playback/MusicLibrary.h"
 #include "playback/VolumeController.h"
+#include "youtube/YtmLink.h"
 
 #include <QDebug>
 #include <QSysInfo>
@@ -37,14 +39,25 @@ std::optional<LibraryItem::Kind> playlistKind(const QString &contextUri)
 }
 }
 
-DeviceController::DeviceController(MediaController *media, SpotifyClient *spotify, QObject *parent)
+DeviceController::DeviceController(MediaController *media, MusicLibrary *music, QObject *parent)
     : QObject(parent)
     , m_media(media)
-    , m_spotify(spotify)
+    , m_music(music)
+    , m_spotify(music->spotify())
     , m_link(new BleLink(this))
     , m_firmware(new FirmwareUpdater(m_link, this))
-    , m_volume(new VolumeController(spotify, this))
+    , m_volume(new VolumeController(m_spotify, media, this))
 {
+    // another service: the fader may change its mode (Playlist is Spotify's only), and the player
+    // gets the new one's track
+    connect(m_media, &MediaController::sourceChanged, this, [this] {
+        m_pendingPlaylistIndex = -1;
+        m_playlistContextUri.clear();
+        m_playlistTracks.clear();
+        forgetSent();
+        if (m_link->isConnected())
+            syncDevice();
+    });
     connect(m_volume, &VolumeController::spotifyVolumeChanged, this, &DeviceController::spotifyVolumeChanged);
     connect(m_link, &BleLink::messageReceived, this, &DeviceController::onMessage);
     connect(m_link, &BleLink::problem, this, &DeviceController::deviceError);
@@ -84,7 +97,7 @@ DeviceController::DeviceController(MediaController *media, SpotifyClient *spotif
     m_last = m_media->state();
 
     connect(m_spotify, &SpotifyClient::activeChanged, this, [this] {
-        if (m_link->isConnected() && AppSettings::instance().faderMode() == AppSettings::FaderMode::Playlist)
+        if (m_link->isConnected() && playlistFader())
             sendPlaylistFaderState();
     });
 
@@ -128,11 +141,18 @@ bool DeviceController::writeRecord(const QString &uri)
 {
     if (!m_hasRecord || m_firmware->state() == FirmwareUpdater::State::Sending)
         return false;
+    const QString ytm = YtmLink::normalize(uri);
     MediaSpin::Message message;
     message.command = Command::Bind;
-    message.record = MediaSpin::Record{ SpotifyClient::contextUri(uri), 0 };
+    message.record = MediaSpin::Record{ ytm.isEmpty() ? SpotifyClient::contextUri(uri) : YtmLink::recordUrl(ytm), 0 };
     m_link->send(message);
     return true;
+}
+
+bool DeviceController::playlistFader() const
+{
+    return AppSettings::instance().faderMode() == AppSettings::FaderMode::Playlist
+           && m_media->source() == MediaSource::Spotify;
 }
 
 void DeviceController::setRecord(bool present, const QColor &color)
@@ -191,7 +211,10 @@ void DeviceController::onMessage(const MediaSpin::Message &message)
     if (message.command >= Command::FwVersion)
         return; // FirmwareUpdater's (FW_*) або діагностика (DBG_*) — це не дії програвача
     const bool acts = message.command != Command::Error && message.command != Command::RequestSync;
-    if (!m_transferring && !(acts && playsElsewhere())) {
+    // a YouTube Music record has nothing to do with where Spotify plays: no move first
+    const bool ytmRecord = message.command == Command::SwitchTo
+                           && !YtmLink::normalize(message.record ? message.record->uri : message.data).isEmpty();
+    if (ytmRecord || (!m_transferring && !(acts && playsElsewhere()))) {
         handle(message);
         return;
     }
@@ -217,7 +240,7 @@ bool DeviceController::playsElsewhere() const
     if (m_sinceTransfer.isValid() && m_sinceTransfer.elapsed() < kTransferSettleMs)
         return false;
     const MediaState &state = m_media->state();
-    return m_spotify->isConnected() && state.available && state.remote
+    return m_media->source() == MediaSource::Spotify && m_spotify->isConnected() && state.available && state.remote
         && state.deviceName.compare(QSysInfo::machineHostName(), Qt::CaseInsensitive) != 0;
 }
 
@@ -229,7 +252,8 @@ void DeviceController::handle(const MediaSpin::Message &message)
     case Command::SwitchTo: {
         const QString uri = message.record ? message.record->uri : message.data;
         const QColor color = message.record && message.record->color ? QColor(QRgb(message.record->color)) : QColor();
-        const QString context = SpotifyClient::contextUri(uri);
+        const QString ytm = YtmLink::normalize(uri);
+        const QString context = ytm.isEmpty() ? SpotifyClient::contextUri(uri) : ytm;
         const bool announce = m_sinceConnected.elapsed() < kAnnounceMs;
         if (!context.isEmpty() && !announce) {
             m_hasRecord = true;
@@ -237,7 +261,8 @@ void DeviceController::handle(const MediaSpin::Message &message)
             m_pendingFromTrack = state.trackKey();
             m_pendingFromMs = state.positionNow();
             m_pendingTimeout.start();
-            m_spotify->play(context);
+            qDebug().noquote() << "[device] record" << uri << "->" << context;
+            m_music->play(context);
             emit recordPlayed(context, color);
         } else {
             m_pendingColor.reset();
@@ -250,7 +275,7 @@ void DeviceController::handle(const MediaSpin::Message &message)
     case Command::FaderTouch: {
         const bool touched = message.data == QLatin1String("1");
         qDebug().noquote() << "[fader] touch" << (touched ? "on" : "off");
-        if (AppSettings::instance().faderMode() == AppSettings::FaderMode::Playlist) {
+        if (playlistFader()) {
             if (touched)
                 playlistTouchStart();
             else
@@ -276,7 +301,7 @@ void DeviceController::handle(const MediaSpin::Message &message)
         m_media->setShuffle(*m_sentShuffle);
         break;
     case Command::MoveTo:
-        if (AppSettings::instance().faderMode() == AppSettings::FaderMode::Playlist) {
+        if (playlistFader()) {
             qDebug().noquote() << "[fader] MOVE_TO" << message.data << "-> Playlist mode, scrubbing";
             playlistScrub(message.data.toInt());
         } else {
@@ -324,7 +349,7 @@ void DeviceController::onState(const MediaState &state)
 
     const bool settling = m_sinceFromDevice.isValid() && m_sinceFromDevice.elapsed() < kEchoMs;
 
-    const bool playlistMode = AppSettings::instance().faderMode() == AppSettings::FaderMode::Playlist;
+    const bool playlistMode = playlistFader();
 
     if (state.durationMs > 0 && state.trackKey() != m_sentTrack) {
         m_sentTrack = state.trackKey();
@@ -354,7 +379,7 @@ void DeviceController::onState(const MediaState &state)
 
 void DeviceController::syncDevice()
 {
-    const bool playlistMode = AppSettings::instance().faderMode() == AppSettings::FaderMode::Playlist;
+    const bool playlistMode = playlistFader();
     send(Command::SetMode, playlistMode ? QStringLiteral("1") : QStringLiteral("0"));
 
     const MediaState &state = m_media->state();
@@ -411,7 +436,7 @@ void DeviceController::sendPlaylistFaderState()
     if (m_playlistTracks.isEmpty())
         return;
 
-    const int index = playlistIndexOf(m_media->state().title);
+    const int index = playlistIndexOf(m_media->state());
     if (index < 0) {
         qDebug().noquote() << "[fader] Playlist mode: current track" << m_media->state().title
                            << "not found among" << m_playlistTracks.size() << "fetched tracks";
@@ -427,7 +452,7 @@ void DeviceController::playlistTouchStart()
     m_scrubTimer.stop();
     if (m_playlistContextUri != m_spotify->activeUri() || m_playlistTracks.isEmpty())
         return;
-    const int index = m_scrubIndex >= 0 ? m_scrubIndex : playlistIndexOf(m_media->state().title);
+    const int index = m_scrubIndex >= 0 ? m_scrubIndex : playlistIndexOf(m_media->state());
     if (index >= 0 && index < int(m_playlistTracks.size()))
         emit playlistScrubMoved(m_playlistTracks, index);
 }
@@ -475,10 +500,11 @@ void DeviceController::playlistJumpTo(int index)
     m_spotify->playTrack(context, m_playlistTracks, index);
 }
 
-int DeviceController::playlistIndexOf(const QString &title) const
+int DeviceController::playlistIndexOf(const MediaState &state) const
 {
     for (int i = 0, n = int(m_playlistTracks.size()); i < n; ++i) {
-        if (m_playlistTracks.at(i).name == title)
+        const Track &track = m_playlistTracks.at(i);
+        if (state.trackUri.isEmpty() ? track.name == state.title : track.uri == state.trackUri)
             return i;
     }
     return -1;

@@ -18,17 +18,24 @@ constexpr int kPad = 6;
 constexpr int kTitleH = 22;
 constexpr int kChipH = 22;
 constexpr int kGap = 4;
-constexpr int kMaxH = kPad + kTitleH + kGap + kChipH + kPad;
+constexpr int kFiltersH = 2 * kChipH + kGap; // the services on top, the kinds under them
+constexpr int kMaxH = kPad + kTitleH + kGap + kFiltersH + kPad;
 constexpr int kAnimMs = 220;
 
+// chips 0..1: the service row; 2..4: the kind row
+constexpr int kPlatformChips = 2;
+constexpr int kChipCount = 5;
+const LibraryView::Platform kPlatforms[] = { LibraryView::Platform::Spotify, LibraryView::Platform::YouTubeMusic };
 const LibraryView::Filter kChips[] = { LibraryView::Filter::Playlists, LibraryView::Filter::Albums,
                                        LibraryView::Filter::Artists };
 
 QString chipText(int i)
 {
     switch (i) {
-    case 0: return QObject::tr("Плейлисти");
-    case 1: return QObject::tr("Альбоми");
+    case 0: return QStringLiteral("Spotify");
+    case 1: return QStringLiteral("YouTube Music");
+    case 2: return QObject::tr("Плейлисти");
+    case 3: return QObject::tr("Альбоми");
     default: return QObject::tr("Виконавці");
     }
 }
@@ -100,6 +107,12 @@ void LibraryCard::setFilter(LibraryView::Filter filter)
     update();
 }
 
+void LibraryCard::setPlatform(LibraryView::Platform platform)
+{
+    m_platform = platform;
+    update();
+}
+
 void LibraryCard::setSuppressed(bool suppressed)
 {
     if (suppressed == m_suppressed)
@@ -161,19 +174,20 @@ void LibraryCard::applyGeometry()
 // frame, without them). The space between the two closes to the padding without filters.
 qreal LibraryCard::filtersY() const
 {
-    return m_down ? -kChipH + (kPad + kChipH) * m_filtersOut : kMaxH - (kPad + kChipH) * m_filtersOut;
+    return m_down ? -kFiltersH + (kPad + kFiltersH) * m_filtersOut : kMaxH - (kPad + kFiltersH) * m_filtersOut;
 }
 
 qreal LibraryCard::titleY() const
 {
     const qreal gap = kGap + (kPad - kGap) * (1.0 - m_filtersOut);
-    return m_down ? filtersY() + (kChipH + gap) * m_titleOut : filtersY() - (kTitleH + gap) * m_titleOut;
+    return m_down ? filtersY() + (kFiltersH + gap) * m_titleOut : filtersY() - (kTitleH + gap) * m_titleOut;
 }
 
 qreal LibraryCard::cardEdge() const
 {
     const qreal pad = kPad * std::max(m_titleOut, m_filtersOut);
-    return m_down ? titleY() + kTitleH + pad : titleY() - pad;
+    // below the panel the far edge is the lower of the two rows (the filter band is the taller)
+    return m_down ? std::max(filtersY() + kFiltersH, titleY() + kTitleH) + pad : titleY() - pad;
 }
 
 QRect LibraryCard::titleRect() const
@@ -186,10 +200,12 @@ QRect LibraryCard::chipRect(int i) const
     QFont f = font();
     f.setPixelSize(11);
     const QFontMetrics fm(f);
+    const int rowStart = i < kPlatformChips ? 0 : kPlatformChips;
     int x = kInset + 2;
-    for (int k = 0; k < i; ++k)
+    for (int k = rowStart; k < i; ++k)
         x += fm.horizontalAdvance(chipText(k)) + 22 + 6;
-    return QRect(x, int(std::lround(filtersY())), fm.horizontalAdvance(chipText(i)) + 22, kChipH);
+    const int y = int(std::lround(filtersY())) + (i < kPlatformChips ? 0 : kChipH + kGap);
+    return QRect(x, y, fm.horizontalAdvance(chipText(i)) + 22, kChipH);
 }
 
 LibraryCard::Part LibraryCard::partAt(const QPoint &pos) const
@@ -199,9 +215,9 @@ LibraryCard::Part LibraryCard::partAt(const QPoint &pos) const
     if (m_titleOut >= 1.0 && titleRect().contains(pos))
         return Part::Back;
     if (m_filtersOut >= 1.0) {
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < kChipCount; ++i) {
             if (chipRect(i).contains(pos))
-                return Part(int(Part::Playlists) + i);
+                return Part(int(Part::Spotify) + i);
         }
     }
     return Part::None;
@@ -238,15 +254,15 @@ void LibraryCard::paintEvent(QPaintEvent *)
         paintHeader(p, font(), titleRect(), m_shownTitle, true, m_hover == Part::Back);
     if (m_filtersOut > 0.0) {
         // a solid band: the name slides out from under it
-        p.fillRect(QRectF(kBorder, filtersY(), W - 2 * kBorder, kChipH), theme.bg);
+        p.fillRect(QRectF(kBorder, filtersY(), W - 2 * kBorder, kFiltersH), theme.bg);
         QFont f = font();
         f.setPixelSize(11);
         p.setFont(f);
         const QColor onAccent = theme.accent.lightness() > 150 ? QColor(0, 0, 0) : QColor(255, 255, 255);
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < kChipCount; ++i) {
             const QRectF r = QRectF(chipRect(i)).adjusted(0.5, 0.5, -0.5, -0.5);
-            const bool on = m_filter == kChips[i];
-            const bool hovered = m_hover == Part(int(Part::Playlists) + i);
+            const bool on = i < kPlatformChips ? m_platform == kPlatforms[i] : m_filter == kChips[i - kPlatformChips];
+            const bool hovered = m_hover == Part(int(Part::Spotify) + i);
             p.setPen(QPen(on || hovered ? theme.accent : theme.line, 1));
             p.setBrush(on ? theme.accent : theme.hover);
             p.drawRoundedRect(r, kChipH / 2.0, kChipH / 2.0);
@@ -277,10 +293,13 @@ void LibraryCard::mouseReleaseEvent(QMouseEvent *event)
     if (event->button() != Qt::LeftButton)
         return;
     const Part part = partAt(logical(event->position()));
+    const int chip = int(part) - int(Part::Spotify);
     if (part == Part::Back)
         emit backClicked();
+    else if (part != Part::None && chip < kPlatformChips)
+        emit platformClicked(kPlatforms[chip]);
     else if (part != Part::None)
-        emit filterClicked(kChips[int(part) - int(Part::Playlists)]);
+        emit filterClicked(kChips[chip - kPlatformChips]);
 }
 
 void LibraryCard::leaveEvent(QEvent *event)

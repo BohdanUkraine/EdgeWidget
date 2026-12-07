@@ -20,9 +20,9 @@ constexpr int kAnimMs = 260;
 constexpr int kPreviewAnimMs = 110;
 }
 
-TrackListPopup::TrackListPopup(SpotifyClient *spotify, CoverCache *covers, QWidget *owner)
+TrackListPopup::TrackListPopup(MusicLibrary *music, CoverCache *covers, QWidget *owner)
     : ScaledWidget(owner, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus)
-    , m_spotify(spotify)
+    , m_music(music)
     , m_covers(covers)
 {
     setAttribute(Qt::WA_TranslucentBackground);
@@ -60,7 +60,7 @@ TrackListPopup::TrackListPopup(SpotifyClient *spotify, CoverCache *covers, QWidg
     });
 
     connect(m_covers, &CoverCache::coverReady, this, qOverload<>(&QWidget::update));
-    connect(m_spotify, &SpotifyClient::activeChanged, this, qOverload<>(&QWidget::update));
+    connect(m_music, &MusicLibrary::activeChanged, this, qOverload<>(&QWidget::update));
     connect(&AppSettings::instance(), &AppSettings::changed, this, [this] {
         applyGeometry();
         update();
@@ -148,7 +148,7 @@ void TrackListPopup::open(const LibraryItem &item, int rowTop)
     m_boxPositioned = false;
 
     const int id = ++m_requestId;
-    m_spotify->fetchTracks(
+    m_music->fetchTracks(
         item,
         [this, id](const QList<Track> &tracks, bool ok) {
             if (id != m_requestId)
@@ -209,26 +209,34 @@ void TrackListPopup::close(bool fadeHeader)
     m_anim.start();
 }
 
-void TrackListPopup::setNowPlaying(const QString &title, bool playing)
+void TrackListPopup::setNowPlaying(const QString &uri, const QString &title, bool playing)
 {
-    if (title == m_nowTitle && playing == m_playing)
+    if (uri == m_nowUri && title == m_nowTitle && playing == m_playing)
         return;
+    m_nowUri = uri;
     m_nowTitle = title;
     m_playing = playing;
     if (m_previewPinned && m_previewIndex >= 0 && m_previewIndex < m_tracks.size()
-        && m_tracks.at(m_previewIndex).name == title)
+        && isNow(m_tracks.at(m_previewIndex)))
         m_previewPinned = false;
     if (!m_previewPinned)
         syncPreviewFromNowTitle();
     update();
 }
 
+bool TrackListPopup::isNow(const Track &track) const
+{
+    if (!m_nowUri.isEmpty())
+        return track.uri == m_nowUri;
+    return !m_nowTitle.isEmpty() && track.name == m_nowTitle;
+}
+
 void TrackListPopup::syncPreviewFromNowTitle()
 {
     m_previewIndex = -1;
-    if (!m_nowTitle.isEmpty()) {
+    if (!m_nowUri.isEmpty() || !m_nowTitle.isEmpty()) {
         for (int i = 0; i < m_tracks.size(); ++i) {
-            if (m_tracks.at(i).name == m_nowTitle) {
+            if (isNow(m_tracks.at(i))) {
                 m_previewIndex = i;
                 break;
             }
@@ -353,7 +361,7 @@ void TrackListPopup::paintEvent(QPaintEvent *)
     RowState header;
     header.hovered = m_hover.part != RowPart::None;
     header.hoverPart = m_hover.part;
-    header.active = m_item.uri == m_spotify->activeUri();
+    header.active = m_item.uri == m_music->activeUri();
     header.playing = m_playing;
     if (m_fadeHeader)
         p.setOpacity(m_t);
@@ -384,7 +392,7 @@ void TrackListPopup::paintTracks(QPainter &p, const QRect &list)
                                                              : tr("Тут порожньо");
         p.drawText(QRect(list.left(), list.top(), list.width(), 80), Qt::AlignCenter, text);
     } else {
-        const bool active = m_item.uri == m_spotify->activeUri();
+        const bool active = m_item.uri == m_music->activeUri();
         const bool showBox = active && m_previewIndex >= 0 && m_boxPositioned;
         const int first = m_scroll.offset / kTrackH;
         const int last = std::min(int(m_tracks.size()) - 1, (m_scroll.offset + list.height()) / kTrackH);
@@ -474,7 +482,7 @@ void TrackListPopup::mouseReleaseEvent(QMouseEvent *event)
 
     const Hover hit = hitTest(logical(event->position()));
     if (hit.track >= 0) {
-        m_spotify->playTrack(m_item, m_tracks, hit.track);
+        m_music->playTrack(m_item, m_tracks, hit.track);
         m_previewPinned = true;
         if (m_previewIndex != hit.track) {
             m_previewIndex = hit.track;
@@ -485,10 +493,10 @@ void TrackListPopup::mouseReleaseEvent(QMouseEvent *event)
     }
     switch (hit.part) {
     case RowPart::Art:
-        if (m_item.uri == m_spotify->activeUri())
+        if (m_item.uri == m_music->activeUri())
             emit togglePlayRequested();
         else
-            m_spotify->play(m_item.uri);
+            m_music->play(m_item.uri);
         break;
     case RowPart::Nfc:
         emit writeRecordRequested(m_item);

@@ -6,9 +6,10 @@
 #include <QVariantAnimation>
 
 // Card that comes out from behind the panel's frame above the library: the open folder's
-// name with a back arrow, and under it the filters when they are open. Each row slides out
-// from behind the one nearer the panel (the filters from behind the frame, the name from
-// behind the filters) and the card's edge follows. Gone when neither is there.
+// name with a back arrow, and under it the filters when they are open (a row of services, a row
+// of kinds). Each row slides out from behind the one nearer the panel (the filters from behind
+// the frame, the name from behind the filters) and the card's edge follows. Gone when neither is
+// there.
 class LibraryCard : public ScaledWidget
 {
     Q_OBJECT
@@ -21,12 +22,14 @@ public:
     void setFiltersOpen(bool open);
     bool filtersOpen() const { return m_filtersOpen; }
     void setFilter(LibraryView::Filter filter);
+    void setPlatform(LibraryView::Platform platform);
     // The playlist card or the settings are over it, or the panel is collapsed.
     void setSuppressed(bool suppressed);
 
 signals:
     void backClicked();
     void filterClicked(LibraryView::Filter filter);
+    void platformClicked(LibraryView::Platform platform);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -35,7 +38,7 @@ protected:
     void leaveEvent(QEvent *event) override;
 
 private:
-    enum class Part { None, Back, Playlists, Albums, Artists };
+    enum class Part { None, Back, Spotify, YouTubeMusic, Playlists, Albums, Artists }; // chips in chipRect order
 
     // Row positions (logical, window coordinates) for how far each row is out right now.
     qreal filtersY() const;
@@ -52,6 +55,7 @@ private:
     QString m_shownTitle; // stays while the name slides back in
     bool m_filtersOpen = false;
     LibraryView::Filter m_filter = LibraryView::Filter::All;
+    LibraryView::Platform m_platform = LibraryView::Platform::All;
     bool m_suppressed = true;
 
     QRect m_column;

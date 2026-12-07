@@ -8,6 +8,7 @@
 #include "ui/library/LibraryCard.h"
 #include "ui/library/LibraryView.h"
 #include "playback/MediaController.h"
+#include "playback/MusicLibrary.h"
 #include "ui/NowPlayingPopup.h"
 #include "ui/PanelLayout.h"
 #include "ui/PlayerView.h"
@@ -16,8 +17,15 @@
 #include "ui/SettingsPage.h"
 #include "ui/TabStrip.h"
 #include "ui/library/TrackListPopup.h"
+#include "youtube/YouTubeMusicClient.h"
+#include "youtube/YouTubeMusicPlayer.h"
+#include "youtube/YtmLink.h"
 
+#include <QClipboard>
+#include <QCoreApplication>
 #include <QCursor>
+#include <QDebug>
+#include <QGuiApplication>
 #include <QDesktopServices>
 #include <QTimer>
 #include <QToolTip>
@@ -32,26 +40,67 @@ namespace {
 constexpr int kSettingsAnimMs = 260;
 }
 
-PanelContent::PanelContent(MediaController *media, SpotifyClient *spotify, DeviceController *device, QWidget *parent)
+PanelContent::PanelContent(MediaController *media, MusicLibrary *music, DeviceController *device, QWidget *parent)
     : QWidget(parent)
     , m_media(media)
-    , m_spotify(spotify)
-    , m_covers(new CoverCache(spotify, this))
+    , m_music(music)
+    , m_spotify(music->spotify())
+    , m_covers(new CoverCache(music, this))
     , m_player(new PlayerView(media, m_covers, this))
-    , m_library(new LibraryView(spotify, m_covers, this))
-    , m_tracks(new TrackListPopup(spotify, m_covers, parent ? parent->window() : nullptr))
+    , m_library(new LibraryView(music, m_covers, this))
+    , m_tracks(new TrackListPopup(music, m_covers, parent ? parent->window() : nullptr))
     , m_card(new LibraryCard(parent ? parent->window() : nullptr))
     , m_scrubPopup(new PlaylistScrubPopup(m_covers, parent ? parent->window() : nullptr))
-    , m_nowPlaying(new NowPlayingPopup(spotify, m_covers, parent ? parent->window() : nullptr))
+    , m_nowPlaying(new NowPlayingPopup(music->spotify(), m_covers, parent ? parent->window() : nullptr))
     , m_tabs(new TabStrip(this))
     , m_settingsHost(new QWidget(this))
-    , m_settings(new SettingsPage(spotify, device, m_settingsHost))
+    , m_settings(new SettingsPage(music, device, m_settingsHost))
     , m_errors(new ErrorToasts(this))
     , m_firmware(device->firmware())
 {
     setAttribute(Qt::WA_TranslucentBackground);
 
-    connect(spotify, &SpotifyClient::error, m_errors, &ErrorToasts::showError);
+    connect(m_spotify, &SpotifyClient::error, m_errors, &ErrorToasts::showError);
+    YouTubeMusicClient *ytm = music->youtubeMusic();
+    connect(ytm, &YouTubeMusicClient::error, m_errors, &ErrorToasts::showError);
+    // signed in, but the project the client is in doesn't have the API on: one click to its page,
+    // one to try again once it is on (Google takes a minute or few to apply it)
+    connect(ytm, &YouTubeMusicClient::apiDisabled, this, [this, ytm](const QUrl &enableUrl) {
+        m_errors->post({ tr("YouTube Data API v3 не увімкнено в проєкті Google Cloud"), ErrorToasts::Kind::Error,
+                         { { tr("Увімкнути API"), [enableUrl] { QDesktopServices::openUrl(enableUrl); }, true },
+                           { tr("Ще раз"), [ytm] { ytm->refreshLibrary(); }, false, true } } },
+                       QStringLiteral("ytm-api"));
+    });
+    connect(ytm, &YouTubeMusicClient::libraryChanged, this, [this, ytm] {
+        if (!ytm->library().isEmpty())
+            m_errors->dismiss(QStringLiteral("ytm-api"));
+    });
+    // YouTube Music is seen and driven only through the widget's extension in the browser:
+    // following it without one, the player would stay empty with no word why
+    auto showExtension = [this, ytm] {
+        const QString key = QStringLiteral("ytm-extension");
+        const YouTubeMusicPlayer::Link link = ytm->player()->link();
+        if (m_media->source() != MediaSource::YouTubeMusic || link == YouTubeMusicPlayer::Link::Linked
+            || link == YouTubeMusicPlayer::Link::Starting) {
+            m_errors->dismiss(key);
+            return;
+        }
+        const QString folder = QCoreApplication::applicationDirPath() + QStringLiteral("/browser-extension");
+        const ErrorToasts::Action show{ tr("Показати розширення"),
+                                        [folder] { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); }, true };
+        if (link == YouTubeMusicPlayer::Link::Outdated)
+            m_errors->post({ tr("Розширення віджета у Firefox застаріло: about:debugging → «Перезавантажити», потім "
+                                "онови вкладку YouTube Music"),
+                             ErrorToasts::Kind::Error },
+                           key);
+        else
+            m_errors->post({ tr("Щоб бачити YouTube Music і керувати ним, віджету потрібне його розширення у Firefox"),
+                             ErrorToasts::Kind::Notice, { show } },
+                           key);
+    };
+    connect(ytm->player(), &YouTubeMusicPlayer::linkChanged, this, showExtension);
+    connect(media, &MediaController::sourceChanged, this, showExtension);
+    showExtension();
     connect(&SpotifyLauncher::instance(), &SpotifyLauncher::failed, m_errors, &ErrorToasts::showError);
     connect(device, &DeviceController::deviceError, m_errors, &ErrorToasts::showError);
     connect(&SpotifyLauncher::instance(), &SpotifyLauncher::notInstalled, this, [this] {
@@ -86,7 +135,7 @@ PanelContent::PanelContent(MediaController *media, SpotifyClient *spotify, Devic
             const bool open = !m_card->filtersOpen() || m_settingsOpen;
             closeSettings();
             m_card->setFiltersOpen(open);
-            m_tabs->setFilters(open, m_library->filter() != LibraryView::Filter::All);
+            m_tabs->setFilters(open, filtersApplied());
             return;
         }
         if (tab == TabStrip::Settings && !m_settingsOpen)
@@ -102,7 +151,7 @@ PanelContent::PanelContent(MediaController *media, SpotifyClient *spotify, Devic
     connect(device, &DeviceController::batteryChanged, m_player, &PlayerView::setBattery);
 
     connect(device, &DeviceController::playlistScrubMoved, this, [this](const QList<Track> &tracks, int index) {
-        if (!m_tracks->openUri().isEmpty() && m_tracks->openUri() == m_spotify->activeUri())
+        if (!m_tracks->openUri().isEmpty() && m_tracks->openUri() == m_music->activeUri())
             m_tracks->previewIndex(index);
         else
             m_scrubPopup->showPreview(tracks, index);
@@ -132,18 +181,40 @@ PanelContent::PanelContent(MediaController *media, SpotifyClient *spotify, Devic
             m_scrubPopup->hidePreview();
     });
     connect(device, &DeviceController::recordPlayed, this, [this](const QString &uri, const QColor &color) {
-        if (!m_expanded && m_spotify->isConnected())
+        if (!m_expanded && m_spotify->isConnected() && uri.startsWith(QLatin1String("spotify:")))
             m_nowPlaying->showRecord(uri, color);
     });
     auto *volumeOverlay = new VolumeOverlay(parent ? parent->window() : nullptr);
     connect(device, &DeviceController::spotifyVolumeChanged, volumeOverlay, &VolumeOverlay::showLevel);
 
     auto updateContextName = [this] {
-        const QString uri = m_spotify->activeUri();
-        const auto &lib = m_spotify->library();
+        const QString uri = m_music->activeUri();
+        const auto &lib = m_music->library();
         const auto it = std::find_if(lib.begin(), lib.end(), [&uri](const LibraryItem &i) { return i.uri == uri; });
-        if (uri.isEmpty() || it != lib.end()) {
-            m_player->setContextName(uri.isEmpty() ? QString() : it->name);
+        if (it != lib.end()) {
+            m_player->setContextName(it->name);
+            return;
+        }
+        if (m_media->source() == MediaSource::YouTubeMusic) {
+            if (uri.isEmpty()) { // nothing plays, or a song alone, or a mix made for the moment
+                m_player->setContextName({});
+                return;
+            }
+            if (uri == m_context.uri) { // someone else's list, an album: fetched already
+                m_player->setContextName(m_context.name);
+                return;
+            }
+            m_player->setContextName(QStringLiteral("YouTube Music"));
+            m_music->youtubeMusic()->fetchItem(uri, [this, uri](const LibraryItem &item) {
+                if (uri != m_music->activeUri() || item.uri.isEmpty())
+                    return;
+                m_context = item;
+                m_player->setContextName(item.name);
+            });
+            return;
+        }
+        if (uri.isEmpty()) {
+            m_player->setContextName({});
             return;
         }
         if (uri == m_context.uri) { // outside the library (a Spotify mix, radio), fetched already
@@ -158,11 +229,11 @@ PanelContent::PanelContent(MediaController *media, SpotifyClient *spotify, Devic
             m_player->setContextName(item.name);
         });
     };
-    connect(spotify, &SpotifyClient::activeChanged, this, updateContextName);
-    connect(spotify, &SpotifyClient::libraryChanged, this, updateContextName);
+    connect(music, &MusicLibrary::activeChanged, this, updateContextName); // also when the source changes
+    connect(music, &MusicLibrary::libraryChanged, this, updateContextName);
     updateContextName();
     connect(m_player, &PlayerView::contextClicked, this, [this] {
-        const QString uri = m_spotify->activeUri();
+        const QString uri = m_music->activeUri();
         closeSettings();
         if (m_library->reveal(uri)) {
             m_tracks->revealNowPlaying(uri);
@@ -189,11 +260,15 @@ PanelContent::PanelContent(MediaController *media, SpotifyClient *spotify, Devic
     connect(m_library, &LibraryView::pageChanged, this, [this] { m_card->setTitle(m_library->folderTitle()); });
     connect(m_library, &LibraryView::filterChanged, this, [this] {
         m_card->setFilter(m_library->filter());
-        m_tabs->setFilters(m_card->filtersOpen(), m_library->filter() != LibraryView::Filter::All);
+        m_card->setPlatform(m_library->platform());
+        m_tabs->setFilters(m_card->filtersOpen(), filtersApplied());
     });
     connect(m_card, &LibraryCard::backClicked, m_library, &LibraryView::goBack);
     connect(m_card, &LibraryCard::filterClicked, this, [this](LibraryView::Filter filter) {
         m_library->setFilter(m_library->filter() == filter ? LibraryView::Filter::All : filter);
+    });
+    connect(m_card, &LibraryCard::platformClicked, this, [this](LibraryView::Platform platform) {
+        m_library->setPlatform(m_library->platform() == platform ? LibraryView::Platform::All : platform);
     });
     connect(m_tracks, &TrackListPopup::closeRequested, m_library, [this] { m_library->closeDetail(); });
     connect(m_tracks, &TrackListPopup::togglePlayRequested, media, &MediaController::togglePlayPause);
@@ -211,9 +286,39 @@ PanelContent::PanelContent(MediaController *media, SpotifyClient *spotify, Devic
     connect(m_library, &LibraryView::writeRecordRequested, this, writeRecord);
     connect(m_tracks, &TrackListPopup::writeRecordRequested, this, writeRecord);
 
+    // A YouTube Music or Spotify link copied anywhere (Share -> Copy link): a card offers to write
+    // it on the record lying on the player, or to play it. The clipboard is looked at only for such
+    // a link, and nothing of it is kept but the link itself.
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this, writeRecord] {
+        const QString text = QGuiApplication::clipboard()->text().trimmed();
+        if (text.isEmpty() || text.size() > 400 || text == m_copiedLink)
+            return;
+        const QString ytm = YtmLink::normalize(text);
+        const QString spotify = ytm.isEmpty() && text.contains(QLatin1String("open.spotify.com/"))
+                                    ? SpotifyClient::contextUri(text)
+                                    : QString();
+        if (ytm.isEmpty() && !spotify.startsWith(QLatin1String("spotify:")))
+            return;
+        m_copiedLink = text;
+        const QString uri = ytm.isEmpty() ? spotify : ytm;
+        const bool single = uri.startsWith(QLatin1String("ytm:track:")) || uri.startsWith(QLatin1String("spotify:track:"));
+        const QString service = ytm.isEmpty() ? QStringLiteral("Spotify") : QStringLiteral("YouTube Music");
+        LibraryItem item;
+        item.uri = uri;
+        item.name = single ? tr("трек з посилання") : tr("плейлист з посилання");
+        ErrorToasts::Toast toast{ single ? tr("Скопійовано посилання на трек %1").arg(service)
+                                         : tr("Скопійовано посилання на плейлист %1").arg(service),
+                                  ErrorToasts::Kind::Notice };
+        toast.actions = { { tr("Записати на платівку"), [writeRecord, item] { writeRecord(item); }, true, true },
+                          { tr("Грати"), [this, uri] { m_music->play(uri); }, false, true } };
+        qDebug().noquote() << "[link] copied" << uri;
+        m_errors->post(toast, QStringLiteral("copied-link"));
+    });
+
     connect(media, &MediaController::stateChanged, this, [this](const MediaState &state) {
         m_library->setPlaying(state.available && state.playing);
-        m_tracks->setNowPlaying(state.available ? state.title : QString(), state.available && state.playing);
+        m_tracks->setNowPlaying(state.available ? state.trackUri : QString(), state.available ? state.title : QString(),
+                                state.available && state.playing);
         if (m_skipWait.isActive() && state.trackKey() != m_skipFrom) {
             m_skipWait.stop();
             showSkippedTrack(state);
@@ -225,10 +330,17 @@ PanelContent::PanelContent(MediaController *media, SpotifyClient *spotify, Devic
         }
         if (state.trackKey() != m_trackKey) {
             m_trackKey = state.trackKey();
-            if (state.available && !state.title.isEmpty())
+            // what Spotify plays from: asked of its API, so only while it is Spotify that plays
+            if (state.available && !state.title.isEmpty() && state.source == MediaSource::Spotify
+                && m_spotify->isConnected())
                 QTimer::singleShot(700, m_spotify, [this, title = state.title] { m_spotify->updateNowPlaying(title); });
         }
     });
+}
+
+bool PanelContent::filtersApplied() const
+{
+    return m_library->filter() != LibraryView::Filter::All || m_library->platform() != LibraryView::Platform::All;
 }
 
 void PanelContent::resizeEvent(QResizeEvent *event)
@@ -331,9 +443,9 @@ void PanelContent::showScrubDemo()
     if (!m_scrubDemo.isEmpty() || m_scrubDemoFetching)
         return;
 
-    const QList<LibraryItem> &library = m_spotify->library();
+    const QList<LibraryItem> &library = m_music->library();
     auto it = std::find_if(library.begin(), library.end(),
-                           [this](const LibraryItem &i) { return i.uri == m_spotify->activeUri(); });
+                           [this](const LibraryItem &i) { return i.uri == m_music->activeUri(); });
     if (it == library.end() || it->kind == LibraryItem::Folder) {
         it = std::find_if(library.begin(), library.end(), [](const LibraryItem &i) {
             return i.kind == LibraryItem::Playlist || i.kind == LibraryItem::Album;
@@ -342,7 +454,7 @@ void PanelContent::showScrubDemo()
     if (it == library.end())
         return;
     m_scrubDemoFetching = true;
-    m_spotify->fetchTracks(*it, [this](const QList<Track> &fetched, bool ok) {
+    m_music->fetchTracks(*it, [this](const QList<Track> &fetched, bool ok) {
         m_scrubDemoFetching = false;
         if (!ok || fetched.isEmpty())
             return;

@@ -10,12 +10,13 @@ class TrackListPopup : public ScaledWidget
     Q_OBJECT
 
 public:
-    TrackListPopup(SpotifyClient *spotify, CoverCache *covers, QWidget *owner);
+    TrackListPopup(MusicLibrary *music, CoverCache *covers, QWidget *owner);
 
     void open(const LibraryItem &item, int rowTop);
     void close(bool fadeHeader = false);
     void setArea(const QRect &column, int panelTop, int panelBottom);
-    void setNowPlaying(const QString &title, bool playing);
+    // The song playing: by its uri where the service names it (YouTube Music), else by its title.
+    void setNowPlaying(const QString &uri, const QString &title, bool playing);
 
     QString openUri() const { return m_open ? m_item.uri : QString(); }
     void previewIndex(int index);
@@ -51,12 +52,13 @@ private:
     Hover hitTest(const QPoint &pos) const;
     void applyGeometry();
     void paintTracks(QPainter &p, const QRect &list);
+    bool isNow(const Track &track) const;
     void syncPreviewFromNowTitle();
     void animateBoxTo(qreal target);
     void scrollToIndex(int index);
     void applyReveal();
 
-    SpotifyClient *m_spotify;
+    MusicLibrary *m_music;
     CoverCache *m_covers;
 
     LibraryItem m_item;
@@ -74,6 +76,7 @@ private:
     int m_panelBottom = 0;
     qreal m_rowOffset = 0;
 
+    QString m_nowUri;
     QString m_nowTitle;
     bool m_playing = false;
 

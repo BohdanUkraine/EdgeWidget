@@ -16,6 +16,7 @@ class FirmwareUpdater;
 class LibraryCard;
 class LibraryView;
 class MediaController;
+class MusicLibrary;
 class NowPlayingPopup;
 class PlayerView;
 class PlaylistScrubPopup;
@@ -29,7 +30,7 @@ class PanelContent : public QWidget
     Q_OBJECT
 
 public:
-    PanelContent(MediaController *media, SpotifyClient *spotify, DeviceController *device, QWidget *parent = nullptr);
+    PanelContent(MediaController *media, MusicLibrary *music, DeviceController *device, QWidget *parent = nullptr);
 
     void closeTrackList(bool fadeHeader = false);
     void closeSettings();
@@ -43,12 +44,14 @@ private:
     void openSettings();
     void layoutChildren();
     void updateCard();
+    bool filtersApplied() const; // a kind or a service picked: the filters tab shows a dot
     void showFirmware(); // the yellow card: an update for the player, its progress, how it went
     void showScrubDemo(); // the playlist preview, while its size slider is held
     void showSkippedTrack(const MediaState &state); // one box bottom right: where next/back went
 
     MediaController *m_media;
-    SpotifyClient *m_spotify;
+    MusicLibrary *m_music;
+    SpotifyClient *m_spotify; // what only Spotify has: its mixes and radios, records, now playing
     CoverCache *m_covers;
     PlayerView *m_player;
     LibraryView *m_library;
@@ -76,4 +79,5 @@ private:
     QString m_skipShown; // the track the box shows now
     qint64 m_skipShownCover = 0; // and its cover (QImage::cacheKey): it often comes after the title
     LibraryItem m_context{}; // the playing context when it is not in the library (a Spotify mix, radio)
+    QString m_copiedLink; // the last link copied that the card was shown for
 };

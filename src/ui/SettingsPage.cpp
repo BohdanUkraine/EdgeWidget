@@ -5,8 +5,11 @@
 #include "app/Localization.h"
 #include "device/DeviceController.h"
 #include "device/FirmwareUpdater.h"
+#include "playback/MusicLibrary.h"
 #include "spotify/SpotifyClient.h"
 #include "ui/SpotifySetup.h"
+#include "ui/YouTubeSetup.h"
+#include "youtube/YouTubeMusicClient.h"
 
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -83,9 +86,10 @@ QPushButton *button(const QString &text)
 }
 }
 
-SettingsPage::SettingsPage(SpotifyClient *spotify, DeviceController *device, QWidget *parent)
+SettingsPage::SettingsPage(MusicLibrary *music, DeviceController *device, QWidget *parent)
     : QWidget(parent)
-    , m_spotify(spotify)
+    , m_spotify(music->spotify())
+    , m_ytm(music->youtubeMusic())
     , m_device(device)
 {
     connect(m_device, &DeviceController::connectedChanged, this, &SettingsPage::syncPlayer);
@@ -94,6 +98,8 @@ SettingsPage::SettingsPage(SpotifyClient *spotify, DeviceController *device, QWi
     connect(&AppSettings::instance(), &AppSettings::changed, this, &SettingsPage::syncFromSettings);
     connect(m_spotify, &SpotifyClient::connectedChanged, this, &SettingsPage::syncAccount);
     connect(m_spotify, &SpotifyClient::libraryChanged, this, &SettingsPage::syncAccount);
+    connect(m_ytm, &YouTubeMusicClient::connectedChanged, this, &SettingsPage::syncAccount);
+    connect(m_ytm, &YouTubeMusicClient::libraryChanged, this, &SettingsPage::syncAccount);
     connect(&Localization::instance(), &Localization::languageChanged, this, &SettingsPage::buildUi,
             Qt::QueuedConnection); // the rebuild deletes the combo box that emitted it
     buildUi();
@@ -264,9 +270,11 @@ void SettingsPage::addLookSection(QGridLayout *grid, int &row)
     addHint(grid, row, tr("Авто: за країною акаунта Spotify, інакше мова Windows."));
 }
 
+// The music services, each with its sign-in: Spotify, YouTube Music.
 void SettingsPage::addAccountSection(QGridLayout *grid, int &row)
 {
-    grid->addWidget(label(tr("Spotify"), "section"), row++, 0, 1, 3);
+    grid->addWidget(label(tr("Сервіси"), "section"), row++, 0, 1, 3);
+    grid->addWidget(label(QStringLiteral("Spotify"), "service"), row++, 0, 1, 3);
     m_accountStatus = label({}, "hint");
     m_accountStatus->setWordWrap(true);
     grid->addWidget(m_accountStatus, row++, 0, 1, 3);
@@ -282,6 +290,22 @@ void SettingsPage::addAccountSection(QGridLayout *grid, int &row)
     connect(m_login, &QPushButton::clicked, this, [this] { runSpotifySetup(m_spotify, window()); });
     connect(m_reload, &QPushButton::clicked, m_spotify, &SpotifyClient::refreshLibrary);
     connect(m_logout, &QPushButton::clicked, m_spotify, &SpotifyClient::logout);
+
+    grid->addWidget(label(QStringLiteral("YouTube Music"), "service"), row++, 0, 1, 3);
+    m_ytmStatus = label({}, "hint");
+    m_ytmStatus->setWordWrap(true);
+    grid->addWidget(m_ytmStatus, row++, 0, 1, 3);
+    m_ytmLogin = button({});
+    m_ytmReload = button(tr("Оновити бібліотеку"));
+    m_ytmLogout = button(tr("Вийти з акаунта"));
+    auto *ytmRow = new QHBoxLayout;
+    for (QPushButton *b : { m_ytmLogin, m_ytmReload, m_ytmLogout })
+        ytmRow->addWidget(b);
+    ytmRow->addStretch();
+    grid->addLayout(ytmRow, row++, 0, 1, 3);
+    connect(m_ytmLogin, &QPushButton::clicked, this, [this] { runYouTubeSetup(m_ytm, window()); });
+    connect(m_ytmReload, &QPushButton::clicked, m_ytm, &YouTubeMusicClient::refreshLibrary);
+    connect(m_ytmLogout, &QPushButton::clicked, m_ytm, &YouTubeMusicClient::logout);
 }
 
 void SettingsPage::addPlayerSection(QGridLayout *grid, int &row)
@@ -424,6 +448,19 @@ void SettingsPage::syncAccount()
     m_login->setText(connected ? tr("Змінити акаунт / Client ID…") : tr("Увійти в Spotify…"));
     m_reload->setVisible(connected);
     m_logout->setVisible(connected);
+
+    const bool ytm = m_ytm->isConnected();
+    if (!ytm)
+        m_ytmStatus->setText(tr("Не підключено. Увійди через Google, щоб бачити свої плейлисти й вподобане."));
+    else if (m_ytm->isLoading())
+        m_ytmStatus->setText(tr("Підключено. Завантажую бібліотеку…"));
+    else if (!m_ytm->userName().isEmpty())
+        m_ytmStatus->setText(tr("Підключено: %1").arg(m_ytm->userName()));
+    else
+        m_ytmStatus->setText(tr("Підключено"));
+    m_ytmLogin->setText(ytm ? tr("Змінити акаунт / клієнт…") : tr("Увійти з Google…"));
+    m_ytmReload->setVisible(ytm);
+    m_ytmLogout->setVisible(ytm);
 }
 
 // The player says its firmware version once connected; an older firmware doesn't.
@@ -472,6 +509,7 @@ void SettingsPage::applyStyle()
         "QLabel { color: %1; font-size: 12px; }"
         "QLabel#title { font-size: 14px; font-weight: 600; }"
         "QLabel#section { color: %2; font-size: 12px; font-weight: 600; padding-top: 8px; }"
+        "QLabel#service { font-size: 12px; font-weight: 600; padding-top: 4px; }"
         "QLabel#hint, QLabel#value { color: %3; font-size: 11px; }"
         "QToolButton#back { color: %1; background: transparent; border: none; font-size: 22px; padding: 0 6px 2px 6px; }"
         "QToolButton#back:hover { color: %2; }"

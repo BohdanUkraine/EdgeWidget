@@ -26,7 +26,7 @@ constexpr int kDragThreshold = 6;
 constexpr int kAnimMs = 260;
 }
 
-EdgePanel::EdgePanel(MediaController *media, SpotifyClient *spotify, DeviceController *device, QWidget *parent)
+EdgePanel::EdgePanel(MediaController *media, MusicLibrary *music, DeviceController *device, QWidget *parent)
     : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint)
     , m_media(media)
     , m_anim(this, "reveal")
@@ -36,7 +36,7 @@ EdgePanel::EdgePanel(MediaController *media, SpotifyClient *spotify, DeviceContr
     setFocusPolicy(Qt::StrongFocus);
     setWindowTitle(QStringLiteral("Edge Widget"));
 
-    m_content = new PanelContent(media, spotify, device, this);
+    m_content = new PanelContent(media, music, device, this);
     m_content->hide();
     qApp->installEventFilter(this);
 

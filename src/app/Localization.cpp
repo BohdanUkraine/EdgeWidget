@@ -121,8 +121,8 @@ const QList<QPair<const char *, const char *>> kEnglish = {
     { "Spotify: не вдалося отримати токен (%1)", "Spotify: couldn't get a token (%1)" },
     { "Spotify не підключено", "Spotify is not connected" },
     { "Немає з'єднання зі Spotify: %1", "No connection to Spotify: %1" },
-    { "Щоб бачити плейлисти й виконавців, перепідключи Spotify (налаштування → Spotify)",
-      "To see playlists and artists, reconnect Spotify (Settings → Spotify)" },
+    { "Щоб бачити плейлисти й виконавців, перепідключи Spotify (налаштування → Сервіси)",
+      "To see playlists and artists, reconnect Spotify (Settings → Services)" },
     { "Spotify не дозволив відтворення (потрібен Premium?)", "Spotify refused playback (Premium required?)" },
     { "Spotify не дає змінювати гучність цього пристрою віддалено (телефон — тільки на ньому самому)",
       "Spotify doesn't allow changing this device's volume remotely (a phone only on the phone itself)" },
@@ -150,6 +150,70 @@ const QList<QPair<const char *, const char *>> kEnglish = {
     { "не підключено", "not connected" },
     { "невідома", "unknown" },
     { "Назва треку", "Track name" },
+    { "Підключи свою музику", "Connect your music" },
+    { "Цей сервіс ще не підключено", "This service isn't connected yet" },
+    { "Сервіси", "Services" },
+    { "Не підключено. Увійди через Google, щоб бачити свої плейлисти й вподобане.",
+      "Not connected. Sign in with Google to see your playlists and liked music." },
+    { "Підключено. Завантажую бібліотеку…", "Connected. Loading the library…" },
+    { "Змінити акаунт / клієнт…", "Change account / client…" },
+    { "Увійти з Google…", "Sign in with Google…" },
+    { "Увійти з Google", "Sign in with Google" },
+    { "Підключення YouTube Music", "Connect YouTube Music" },
+    { "Відкрий <a href='https://console.cloud.google.com/projectcreate'>console.cloud.google.com</a> "
+      "і створи проєкт (назва будь-яка).",
+      "Open <a href='https://console.cloud.google.com/projectcreate'>console.cloud.google.com</a> "
+      "and create a project (any name)." },
+    { "Увімкни <a href='https://console.cloud.google.com/apis/library/youtube.googleapis.com'>"
+      "YouTube Data API v3</a>: кнопка <b>Enable</b>.",
+      "Turn on <a href='https://console.cloud.google.com/apis/library/youtube.googleapis.com'>"
+      "YouTube Data API v3</a>: the <b>Enable</b> button." },
+    { "Відкрий <a href='https://console.cloud.google.com/auth/overview'>Google Auth Platform</a> → "
+      "<b>Get started</b>: назва застосунку і твоя пошта, Audience — <b>External</b>.",
+      "Open <a href='https://console.cloud.google.com/auth/overview'>Google Auth Platform</a> → "
+      "<b>Get started</b>: an app name and your email, Audience — <b>External</b>." },
+    { "У розділі <b>Audience</b> натисни <b>Publish app</b>. Без цього (у режимі Testing) вхід "
+      "злітає кожні 7 днів, а свою пошту треба додати в <b>Test users</b>.",
+      "In <b>Audience</b>, click <b>Publish app</b>. Without it (in Testing mode) the sign-in "
+      "expires every 7 days, and your email has to be added to <b>Test users</b>." },
+    { "<a href='https://console.cloud.google.com/auth/clients'>Clients</a> → <b>Create client</b> → "
+      "тип <b>Desktop app</b> → <b>Create</b>.",
+      "<a href='https://console.cloud.google.com/auth/clients'>Clients</a> → <b>Create client</b> → "
+      "type <b>Desktop app</b> → <b>Create</b>." },
+    { "Скопіюй <b>Client ID</b> і <b>Client secret</b> сюди (secret Google показує лише одразу після "
+      "створення).",
+      "Copy the <b>Client ID</b> and <b>Client secret</b> here (Google shows the secret only right after "
+      "creating the client)." },
+    { "Google попередить, що застосунок не перевірено: це твій власний клієнт, "
+      "тож натисни <b>Advanced</b> → <b>Go to … (unsafe)</b>. Віджет просить лише "
+      "читання: твої плейлисти й вподобане.",
+      "Google will warn that the app isn't verified: it is your own client, "
+      "so click <b>Advanced</b> → <b>Go to … (unsafe)</b>. The widget asks only to "
+      "read: your playlists and liked music." },
+    { "Спершу вкажи Client ID і Client secret від Google", "Enter the Google Client ID and Client secret first" },
+    { "Не вдалося відкрити локальний порт для входу через Google", "Couldn't open a local port for the Google sign-in" },
+    { "YouTube Music підключено", "YouTube Music connected" },
+    { "Не вдалося підключити YouTube Music", "Couldn't connect YouTube Music" },
+    { "Вхід через Google скасовано", "Google sign-in was cancelled" },
+    { "Вхід у YouTube Music більше не дійсний — увійди ще раз (налаштування → Сервіси)",
+      "The YouTube Music sign-in is no longer valid — sign in again (Settings → Services)" },
+    { "Google: не вдалося отримати токен (%1)", "Google: couldn't get a token (%1)" },
+    { "Немає з'єднання з YouTube: %1", "No connection to YouTube: %1" },
+    { "YouTube: денний ліміт запитів вичерпано, спробуй завтра", "YouTube: the daily request quota is used up, try tomorrow" },
+    { "YouTube Data API v3 не увімкнено в проєкті Google Cloud", "YouTube Data API v3 is not enabled in the Google Cloud project" },
+    { "трек з посилання", "the track from the link" },
+    { "плейлист з посилання", "the playlist from the link" },
+    { "Скопійовано посилання на трек %1", "Copied a link to a %1 track" },
+    { "Скопійовано посилання на плейлист %1", "Copied a link to a %1 playlist" },
+    { "Записати на платівку", "Write to the record" },
+    { "Грати", "Play" },
+    { "Увімкнути API", "Turn on the API" },
+    { "YouTube: не вдалося завантажити плейлисти (%1)", "YouTube: couldn't load the playlists (%1)" },
+    { "Показати розширення", "Show the extension" },
+    { "Розширення віджета у Firefox застаріло: about:debugging → «Перезавантажити», потім онови вкладку YouTube Music",
+      "The widget's Firefox extension is out of date: about:debugging → Reload, then reload the YouTube Music tab" },
+    { "Щоб бачити YouTube Music і керувати ним, віджету потрібне його розширення у Firefox",
+      "To see and control YouTube Music, the widget needs its Firefox extension" },
 };
 }
 

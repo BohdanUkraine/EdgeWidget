@@ -621,7 +621,7 @@ void SpotifyClient::fetchPage(const QString &path, LibraryItem::Kind kind, QList
     request("GET", path, {}, [=](int status, const QByteArray &body) mutable {
         if (status != 200) {
             if ((kind == LibraryItem::Playlist || kind == LibraryItem::Artist) && (status == 401 || status == 403))
-                emit error(tr("Щоб бачити плейлисти й виконавців, перепідключи Spotify (налаштування → Spotify)"));
+                emit error(tr("Щоб бачити плейлисти й виконавців, перепідключи Spotify (налаштування → Сервіси)"));
             else if (status != 0)
                 emit error(apiError(status, body));
             done(collected, status != 0);

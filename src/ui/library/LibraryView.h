@@ -7,15 +7,17 @@
 
 // The library list. Folders open as pages sliding in from the right; one stays open until
 // LibraryCard's arrow takes it back (collapsing the panel keeps it). An artist opens the same
-// way, as a page of their albums from the API. A filter narrows the list to one kind.
+// way, as a page of their albums from the API. A filter narrows the list to one kind, another
+// to one service. With no service connected (or the one filtered to not), tiles to connect one.
 class LibraryView : public ScaledWidget
 {
     Q_OBJECT
 
 public:
     enum class Filter { All, Playlists, Albums, Artists };
+    enum class Platform { All, Spotify, YouTubeMusic };
 
-    LibraryView(SpotifyClient *spotify, CoverCache *covers, QWidget *parent = nullptr);
+    LibraryView(MusicLibrary *music, CoverCache *covers, QWidget *parent = nullptr);
 
     void setPlaying(bool playing);
     void closeDetail(bool fadeHeader = false);
@@ -28,6 +30,8 @@ public:
     void goBack();
     Filter filter() const { return m_filter; }
     void setFilter(Filter filter);
+    Platform platform() const { return m_platform; }
+    void setPlatform(Platform platform);
 
 signals:
     void togglePlayRequested();
@@ -71,13 +75,20 @@ private:
     void slide(const QString &fromFolder, int fromOffset, bool forward);
     void paintPage(QPainter &p, const QString &folder, int offset, qreal dx, bool interactive);
     void paintPlaceholder(QPainter &p);
+    // The services to connect, one tile each; empty when the list itself is shown.
+    QList<MediaSource> setupTiles() const;
+    QRect tileRect(int index, int count) const;
+    int tileAt(const QPoint &pos) const;
+    void paintTiles(QPainter &p, const QList<MediaSource> &tiles);
 
-    SpotifyClient *m_spotify;
+    MusicLibrary *m_music;
     CoverCache *m_covers;
     bool m_playing = false;
     LibraryStyle::ScrollGesture m_scroll;
     Hover m_hover;
+    int m_hoverTile = -1;
     Filter m_filter = Filter::All;
+    Platform m_platform = Platform::All;
 
     QStringList m_path;       // open folders, outermost first; empty: the top level
     QList<int> m_pathOffsets; // scroll of each page under the open one

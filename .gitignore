@@ -1,4 +1,5 @@
 build/
+build-ninja/
 build-mac/
 dist/
 dist-mac/

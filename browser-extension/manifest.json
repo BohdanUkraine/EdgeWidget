@@ -1,0 +1,31 @@
+{
+  "manifest_version": 2,
+  "name": "EdgeWidget for YouTube Music",
+  "version": "0.2.0",
+  "description": "Lets the EdgeWidget record player see and control what YouTube Music plays, in the tab already open.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "youtube-music@edgewidget",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://music.youtube.com/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://music.youtube.com/*"],
+      "js": ["page.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

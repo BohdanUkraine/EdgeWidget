@@ -2,6 +2,7 @@
 
 #include "app/AppSettings.h"
 #include "platform/AppVolume.h"
+#include "playback/MediaController.h"
 #include "spotify/SpotifyClient.h"
 
 #include <algorithm>
@@ -11,15 +12,18 @@ namespace {
 constexpr qint64 kFreshMs = 3000; // our own last value: Spotify reports a new volume ~1.5 s late
 }
 
-VolumeController::VolumeController(SpotifyClient *spotify, QObject *parent)
+VolumeController::VolumeController(SpotifyClient *spotify, MediaController *media, QObject *parent)
     : QObject(parent)
     , m_spotify(spotify)
+    , m_media(media)
 {
 }
 
 bool VolumeController::spotifyTarget() const
 {
-    return AppSettings::instance().volumeTarget() == AppSettings::VolumeTarget::Spotify;
+    // YouTube Music plays in a browser: the knob turns the computer's volume then
+    return AppSettings::instance().volumeTarget() == AppSettings::VolumeTarget::Spotify
+           && m_media->source() == MediaSource::Spotify;
 }
 
 void VolumeController::set(int percent)

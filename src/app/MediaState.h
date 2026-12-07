@@ -6,9 +6,15 @@
 #include <algorithm>
 #include <chrono>
 
+// Which service the widget follows and commands: the one last played through it (a record, the
+// library, a copied link), or Spotify once it starts playing by itself.
+enum class MediaSource { Spotify, YouTubeMusic };
+
 struct MediaState
 {
     bool available = false;
+    MediaSource source = MediaSource::Spotify;
+    QString trackUri; // the song itself where its service names it ("ytm:track:…"), else empty
     QString title;
     QString artist;
     QString album;
